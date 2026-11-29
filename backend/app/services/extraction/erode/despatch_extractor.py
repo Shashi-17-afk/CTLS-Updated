@@ -9,12 +9,15 @@ from backend.app.schemas.erode_extraction import ErodeDespatchRow, ErodeDespatch
 class ErodeDespatchExtractor:
     """Extracts structured invoice lines, weights, freights, and e-way bills from Erode Despatch Details sheets."""
 
+    STATE_PREFIXES = r"(?:TN|IN|1N|7N|KA|KL|AP|TS|MH|DL|UP|HR|GJ|RJ|WB|PY|OD|OR|PB|MP|CG|NL|MN|TR|SK|GA|UK|UA|JH|BR|AS|AR|HP|JK|CH|DN|DD|LD|AN)"
     TRUCK_REGEX = re.compile(
-        r"(?:lorry\s*(?:number|no)|truck\s*(?:number|no)|vehicle\s*no)[\s.:-]*([A-Za-z]{2}[\s.-]*\d{1,2}[\s.-]*[A-Za-z0-9]{0,3}[\s.-]*(?:\d\s*){4})\b",
+        r"(?:lorry\s*(?:number|no\b|numbor)|truck\s*(?:number|no\b|numbor)|vehicle\s*(?:number|no\b|numbor)|lorrynumb[eo]r|trucknumb[eo]r)[\s.:-]*("
+        + STATE_PREFIXES
+        + r"[\s.-]*\d{1,2}[\s.-]*[A-Za-z]{0,3}[\s.-]*(?:\d\s*){4})\b",
         re.IGNORECASE,
     )
     PLATE_REGEX = re.compile(
-        r"\b([A-Za-z]{2}[\s.-]*\d{1,2}[\s.-]*[A-Za-z0-9]{0,3}[\s.-]*(?:\d\s*){4})\b",
+        r"\b(" + STATE_PREFIXES + r"[\s.-]*\d{1,2}[\s.-]*[A-Za-z]{0,3}[\s.-]*(?:\d\s*){4})\b",
         re.IGNORECASE,
     )
     HEADER_DATE_PATTERNS = [
@@ -243,21 +246,30 @@ class ErodeDespatchExtractor:
 
     @classmethod
     def _extract_truck(cls, text: str) -> Optional[str]:
+        def _norm_plate(p: str) -> str:
+            clean = re.sub(r"\s+", "", p).upper()
+            return re.sub(r"^[I17]N(?=\d{2})", "TN", clean)
+
+        # 1. Direct label + plate match
         match = cls.TRUCK_REGEX.search(text)
         if match:
-            return re.sub(r"\s+", "", match.group(1)).upper()
-        # Fallback to direct plate pattern search
-        plate_match = cls.PLATE_REGEX.search(text)
-        if plate_match:
-            return re.sub(r"\s+", "", plate_match.group(1)).upper()
-        # Search window in first 15 lines if label is on separate line from vehicle plate
+            return _norm_plate(match.group(1))
+
         lines = [l.strip() for l in text.splitlines() if l.strip()]
-        for i, line in enumerate(lines[:15]):
-            if re.search(r"\b(?:truck|lorry|vehicle)\b", line, re.I):
-                window = " ".join(lines[max(0, i - 1):min(len(lines), i + 3)])
+        # 2. Window search in header (lines 0-25) near any lorry/truck/vehicle keyword (including OCR misspellings)
+        for i, line in enumerate(lines[:25]):
+            if re.search(r"\b(?:truck|lorry|lory|vehicle|lorrynumb|lorynumb)\w*\b", line, re.I):
+                window = " ".join(lines[max(0, i - 1):min(len(lines), i + 4)])
                 m_win = cls.PLATE_REGEX.search(window)
                 if m_win:
-                    return re.sub(r"\s+", "", m_win.group(1)).upper()
+                    return _norm_plate(m_win.group(1))
+
+        # 3. Header plate search ONLY in the first 25 lines (never in body or footer where IRNs/godown codes reside)
+        header_text = "\n".join(lines[:25])
+        plate_match = cls.PLATE_REGEX.search(header_text)
+        if plate_match:
+            return _norm_plate(plate_match.group(1))
+
         return None
 
     @classmethod
@@ -338,6 +350,14 @@ class ErodeDespatchExtractor:
         if not name:
             return "Customer", ""
 
+        # Normalize common OCR character confusions in city names
+        name = re.sub(r"(?i)\b(MADURA)[IL1i|]\b", r"\1I", name)
+        name = re.sub(r"(?i)\b(CHENNA)[IL1i|]\b", r"\1I", name)
+        name = re.sub(r"(?i)\b(MUMBA)[IL1i|]\b", r"\1I", name)
+        name = re.sub(r"(?i)\b(DELH)[IL1i|]\b", r"\1I", name)
+        name = re.sub(r"(?i)\b(TIRUNELVEL)[IL1i|]\b", r"\1I", name)
+        name = re.sub(r"(?i)\b(TRICH)[Y1i|]\b", r"\1Y", name)
+
         extracted_dest = ""
         for city in sorted(cls.DEST_CITIES, key=len, reverse=True):
             m = re.search(r"(?i)" + re.escape(city) + r".*$", name)
@@ -346,8 +366,14 @@ class ErodeDespatchExtractor:
                 name = name[:m.start()].strip()
                 break
 
+        # Strip IRN hashes or hex noise (at least 8 chars with both digits and letters)
+        words = [
+            w for w in name.split()
+            if not (len(w.strip('.,;:-')) >= 8 and re.fullmatch(r'[0-9a-fA-Fl]{8,}', w.strip('.,;:-'), re.I) and re.search(r'\d', w) and re.search(r'[a-zA-Z]', w))
+        ]
+        name = " ".join(words)
+
         name = re.sub(r"\b\d{6,}\b", "", name)
-        name = re.sub(r"\b[0-9a-fA-F]{8,}\b", "", name)
         name = re.sub(r"\b\d+[-/]\d+\b", "", name)
         name = re.sub(r"[\\/_:;~|!]+$", "", name).strip()
         name = re.sub(r"[\s\d.,;:/\\~≤()\[\]{}-]+$", "", name).strip()
@@ -365,21 +391,90 @@ class ErodeDespatchExtractor:
         name = re.sub(r"\bVJAYASHREE\b", "VIJAYASHREE", name)
         name = re.sub(r"\bPVTUMITED\b", "PVT LIMITED", name)
         name = re.sub(r"\bSHRI\b", "SHRI ", name)
+        if re.search(r"(?i)\bP[6Uu0-9]?[C]?[Uu]S\b(?:\s*[\)\(]*\s*N)?\s*FO[NR]Y\b", name) or name.upper() in ("PUS N FONY", "P6CUS )N FONY", "P6CUS N FORMS"):
+            name = "FOCUS PRINTFORMS"
         name = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
         name = re.sub(r"\s+", " ", name).strip()
         name = re.sub(r"^\d+\s*", "", name).strip()
         name = re.sub(r"[\s\d.,;:/\\~≤()\[\]{}-]+$", "", name).strip()
 
-        # Deduplicate repeated words/phrases (e.g. 'LEE PAPERS LEE PAPERS' -> 'LEE PAPERS')
+        # Deduplicate repeated words/phrases across 1..5 token pattern blocks
         tokens = name.split()
-        half = len(tokens) // 2
-        if len(tokens) >= 4 and len(tokens) % 2 == 0:
-            if tokens[:half] == tokens[half:]:
-                name = " ".join(tokens[:half])
-        elif len(tokens) == 2 and tokens[0] == tokens[1]:
-            name = tokens[0]
+        if tokens:
+            changed = True
+            while changed:
+                changed = False
+                n = len(tokens)
+                for k in range(1, min(6, n // 2 + 1)):
+                    for i in range(n - 2 * k + 1):
+                        if [t.upper() for t in tokens[i:i+k]] == [t.upper() for t in tokens[i+k:i+2*k]]:
+                            tokens = tokens[:i+k] + tokens[i+2*k:]
+                            changed = True
+                            break
+                    if changed:
+                        break
+            name = " ".join(tokens)
+
+        splits = cls.split_compound_customers(name)
+        if len(splits) > 1:
+            name = splits[0].strip()
 
         return name or "Customer", extracted_dest
+
+    COMPOUND_CUSTOMER_PHRASES = [
+        "FOCUS PRINTFORMS", "PRINTFORMS", "PRINT FORMS",
+        "PRINTERS PVT LIMITED", "PRINTERS PVT LTD", "PRINTERS LIMITED", "PRINTERS LTD",
+        "PACKAGING PVT LIMITED", "PACKAGING PVT LTD", "PACKAGING LIMITED", "PACKAGING LTD",
+        "CONVERTERS PVT LIMITED", "CONVERTERS PVT LTD", "CONVERTER PVT LTD",
+        "PAPERS PVT LIMITED", "PAPERS PVT LTD", "PAPERS LIMITED", "PAPERS LTD",
+        "BOARDS INDIA LIMITED", "BOARDS INDIA LTD", "BOARDS LIMITED", "BOARDS LTD",
+        "BINDING WORKS", "BOOK BINDING", "PAPER CONVERTERS", "PAPER CONVERTER",
+        "PAPER CONVERTI", "PAPER STORES", "PAPER STORE", "PAPER MART",
+        "NOTE BOOK BRANCH", "NOTE BOOKS BRANCH", "NOTE BOOKS", "NOTE BOOK",
+        "PAPER EMPORIUM G", "PAPER EMPORIUM", "PAPER AGENCIES", "PAPER AGENCY",
+        "COTTAGE INDUSTRY", "OFFICE STATIONERS",
+        "PVT LIMITED", "PVT LTD", "LIMITED", "LTD",
+        "ENTERPRISES", "ENTERPRISE", "CORPORATION", "CORPOR",
+        "PACKAGING", "PRINTERS", "PRINTER", "WORKS",
+        "VENTURES", "VENTURE", "INDUSTRY", "INDUSTRIES",
+        "AGENCIES", "AGENCY", "ASSOCIATES", "TRADERS",
+        "BINDING", "BINDERS", "MART", "STORES", "STORE",
+        "CARDS", "BRANCH", "PUBLICATIONS", "PUBLICATION",
+    ]
+
+    @classmethod
+    def split_compound_customers(cls, text: str) -> list[str]:
+        """Splits concatenated multi-company strings into individual customer names."""
+        pattern = (
+            r'((?:(?<=\s)|^)(?:&|AND)\s*(?:CO|SONS)\b'
+            r'|\b(?:' + '|'.join(re.escape(w) for w in sorted(cls.COMPOUND_CUSTOMER_PHRASES, key=len, reverse=True)) + r')\b'
+            r'|\bPAPERS?\b(?!\s+(?:MART|STORES?|CONVERT[A-Z]*|EMPORIUM|WORKS|PRESS|PRINT[A-Z]*|AGENCIES|AGENCY|BRANCH|PVT|LIMITED|LTD)))'
+        )
+        raw_splits = []
+        last_end = 0
+        for m in re.finditer(pattern, text, re.I):
+            end = m.end()
+            cand = text[last_end:end].strip()
+            if cand and len(cand) >= 3:
+                raw_splits.append(cand)
+            last_end = end
+        rem = text[last_end:].strip()
+        if rem and len(rem) >= 3:
+            if raw_splits:
+                raw_splits[-1] += " " + rem
+            else:
+                raw_splits.append(rem)
+
+        # Merge bare modifiers like 'BRANCH' or 'LTD' back into previous part
+        clean_splits = []
+        bare_modifiers = {"BRANCH", "WORKS", "LTD", "PVT", "LIMITED", "CORPOR", "AGENCY", "AGENCIES", "PVT LTD", "PVT LIMITED"}
+        for s in raw_splits:
+            if clean_splits and (s.upper() in bare_modifiers or (len(s.split()) < 2 and len(s) < 5)):
+                clean_splits[-1] += " " + s
+            else:
+                clean_splits.append(s)
+
+        return clean_splits if len(clean_splits) > 1 else [text]
 
     @classmethod
     def _parse_first_weight(cls, items: list) -> Optional[float]:
@@ -857,14 +952,16 @@ class ErodeDespatchExtractor:
                 if any(kw in c_up for kw in cls.CUSTOMER_KEYWORDS) and not any(
                     ex in c_up for ex in cls.EXCLUDE_KEYWORDS
                 ):
-                    clean_c, embedded_dest = cls.clean_customer_name(chunk)
-                    if (
-                        len(clean_c) >= 4
-                        and clean_c not in candidates
-                        and clean_c.upper() not in cls.DEST_CITIES
-                        and not re.fullmatch(r"[0-9a-f]{8,}", clean_c.lower())
-                    ):
-                        candidates.append(clean_c)
+                    split_chunks = cls.split_compound_customers(chunk)
+                    for sc in split_chunks:
+                        clean_c, embedded_dest = cls.clean_customer_name(sc)
+                        if (
+                            len(clean_c) >= 4
+                            and clean_c not in candidates
+                            and clean_c.upper() not in cls.DEST_CITIES
+                            and not re.fullmatch(r"[0-9a-f]{8,}", clean_c.lower())
+                        ):
+                            candidates.append(clean_c)
 
         # Parse lines containing invoices
         for line in text.splitlines():

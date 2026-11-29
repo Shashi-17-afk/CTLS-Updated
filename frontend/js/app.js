@@ -450,14 +450,18 @@
 
   async function runExtractionAndMapping() {
     if (!state.selectedFile) return;
+    if (state.isExtracting) return;
+    state.isExtracting = true;
 
     state.tmsReviewData = null;
     state.reconciliationData = null;
     state.activeTruckIndex = 0;
 
+    elements.startProcessBtn.disabled = true;
     elements.processingOverlay.style.display = 'flex';
     elements.processingTitle.textContent = 'Analyzing Logistics Documents';
-    elements.processingStep.textContent = 'Running OCR, classifying pages, linking and mapping to TMS fields...';
+    elements.processingStep.textContent =
+      'Running local OCR across document pages, linking consignments, and mapping to TMS fields...';
 
     const formData = new FormData();
     formData.append('file', state.selectedFile);
@@ -509,7 +513,14 @@
       goToPage(1);
     } catch (err) {
       elements.processingOverlay.style.display = 'none';
-      alert(`Document extraction error: ${err.message}`);
+      let userFriendlyMsg = err.message || 'Unknown extraction error';
+      if (userFriendlyMsg.toLowerCase().includes('failed to fetch')) {
+        userFriendlyMsg = 'Connection to the local server was interrupted or the server is still initializing. Please wait a moment and try again.';
+      }
+      alert(`Document extraction error: ${userFriendlyMsg}`);
+    } finally {
+      state.isExtracting = false;
+      elements.startProcessBtn.disabled = false;
     }
   }
 

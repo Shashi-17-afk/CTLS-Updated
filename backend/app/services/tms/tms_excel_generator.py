@@ -239,20 +239,22 @@ class TMSExcelExporter:
     def _get_truck_total_freight(cls, truck: TMSTruckDossier) -> Optional[float]:
         """Calculates total customer freight for truck: sum of consignment freights, or truck total freight."""
         consignment_freights = []
+        has_any_freight = False
         for c in (truck.consignments or []):
             val = cls._get_field_val(truck, c, "freight_charges", None)
-            if val is not None and isinstance(val, (int, float)) and val > 0:
+            if val is not None and isinstance(val, (int, float)):
                 # Disallow freight matching truck weight in kg (weight column spillover)
                 if truck.total_gross_weight_mt and abs(float(val) - (truck.total_gross_weight_mt * 1000)) < 1.0:
                     continue
+                has_any_freight = True
                 consignment_freights.append(float(val))
-        if consignment_freights:
+        if has_any_freight and consignment_freights:
             return round(sum(consignment_freights), 2)
-        if truck.total_freight_rs and truck.total_freight_rs > 0:
+        if truck.total_freight_rs is not None:
             if not (truck.total_gross_weight_mt and abs(float(truck.total_freight_rs) - (truck.total_gross_weight_mt * 1000)) < 1.0):
                 return round(float(truck.total_freight_rs), 2)
         val = cls._get_field_val(truck, None, "customer_freight_charges", None)
-        if val is not None and isinstance(val, (int, float)) and val > 0:
+        if val is not None and isinstance(val, (int, float)):
             if not (truck.total_gross_weight_mt and abs(float(val) - (truck.total_gross_weight_mt * 1000)) < 1.0):
                 return round(float(val), 2)
         return None
@@ -626,9 +628,21 @@ class TMSExcelExporter:
                 c6_pickup_date = format_dd_mm_yyyy(cls._get_field_val(truck, None, "pickup_date", truck.booking_date))
                 c7_insurance_type = cls._get_field_val(truck, None, "insurance_type", "Owner Risk")
 
+                first_inv = c_item.invoice_records[0] if (c_item and c_item.invoice_records) else None
+
+                # Determine clean party for this consignment (Col 33)
+                c_party_field = c_item.fields.get("party_dropdown").value if (c_item and c_item.fields.get("party_dropdown")) else None
+                raw_party = c_party_field or cls._get_field_val(truck, c_item, "party_dropdown", "")
+                if first_inv and getattr(first_inv, "customer_name", None) and not is_noise_party(first_inv.customer_name):
+                    c33_party = first_inv.customer_name.strip()
+                elif raw_party and not is_noise_party(raw_party):
+                    c33_party = str(raw_party).strip()
+                else:
+                    c33_party = ""
+
                 # Step 1: Shipper block - cols 8-21
                 c8_shipper = cls._get_field_val(truck, None, "shipper", "Seshasayee Paper and Boards Limited")
-                c9_bill_to = cls._get_field_val(truck, None, "bill_to", "")
+                c9_bill_to = c33_party or cls._get_field_val(truck, None, "bill_to", "")
                 c10_gstn = cls._get_field_val(truck, None, "branch_gstn", "")
                 c11_service = cls._get_field_val(truck, None, "service_type", "")
                 c12_packs_trip = truck.total_packages if truck.total_packages > 0 else cls._get_field_val(truck, c_item, "no_of_packs", "")
@@ -639,19 +653,8 @@ class TMSExcelExporter:
                 c17_load_point = cls._get_field_val(truck, None, "loading_points", "Cheranmahadevi / Tirunelveli")
 
                 # Step 2: Consignment block (one row per LR) - cols 31-46
-                first_inv = c_item.invoice_records[0] if (c_item and c_item.invoice_records) else None
                 c31_code = c_item.consignment_code if c_item else "1A"
                 c32_ship_drop = c8_shipper
-
-                # Determine clean party for this consignment (Col 33)
-                c_party_field = c_item.fields.get("party_dropdown").value if (c_item and c_item.fields.get("party_dropdown")) else None
-                raw_party = c_party_field or cls._get_field_val(truck, c_item, "party_dropdown", "")
-                if raw_party and not is_noise_party(raw_party):
-                    c33_party = str(raw_party).strip()
-                elif first_inv and getattr(first_inv, "customer_name", None) and not is_noise_party(first_inv.customer_name):
-                    c33_party = first_inv.customer_name.strip()
-                else:
-                    c33_party = ""
 
                 # Determine clean consignment unloading point (Col 18) strictly per row (<Party>, <Place>)
                 c_unload_field = c_item.fields.get("unloading_points").value if (c_item and c_item.fields.get("unloading_points")) else None
@@ -706,7 +709,15 @@ class TMSExcelExporter:
                     c45_inv_dt = format_dd_mm_yyyy(truck.booking_date)
                 c44_inv_val = cls._get_field_val(truck, c_item, "invoice_value", "")
 
-                c46_c_freight = cls._get_field_val(truck, c_item, "freight_charges", "")
+                # Consignment freight read per LR (Audit Item 6)
+                raw_c_freight = cls._get_field_val(truck, c_item, "freight_charges", None)
+                if raw_c_freight is not None and raw_c_freight != "":
+                    f_val = cls._to_float(raw_c_freight)
+                    c46_c_freight = f_val if f_val is not None else 0.0
+                elif truck.consignments and len(truck.consignments) == 1:
+                    c46_c_freight = cls._get_truck_total_freight(truck) or 0.0
+                else:
+                    c46_c_freight = 0.0
 
                 # Step 3: Vendor / Pricing - cols 47-72
                 c47_vendor = cls._get_field_val(truck, None, "vendor_name", "")
@@ -721,16 +732,8 @@ class TMSExcelExporter:
                 c56_adv_pct = cls._get_field_val(truck, None, "advance_pct", 0.0)
                 c57_upload = cls._get_field_val(truck, None, "upload_file_type", "")
 
-                # Prevent truck-level freight duplication across Group consignment rows (Audit Item 6)
-                c_item_freight = cls._get_field_val(truck, c_item, "freight_charges", None)
-                truck_has_split_freight = any(
-                    cls._get_field_val(truck, oc, "freight_charges", None) not in (None, "", 0, 0.0)
-                    for oc in (truck.consignments or [])
-                )
-                if truck_has_split_freight:
-                    c58_cust_freight = float(c_item_freight) if (c_item_freight is not None and c_item_freight != "") else 0.0
-                else:
-                    c58_cust_freight = cls._get_truck_total_freight(truck) if c_idx == 0 else 0.0
+                # Customer freight allocated per LR
+                c58_cust_freight = float(c46_c_freight) if (c46_c_freight is not None and c46_c_freight != "") else 0.0
 
                 c59_cust_load = cls._get_field_val(truck, None, "customer_loading_charges", 0.0)
                 c60_cust_unload = cls._get_field_val(truck, None, "customer_unloading_charges", 0.0)

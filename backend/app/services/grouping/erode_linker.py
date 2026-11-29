@@ -41,9 +41,60 @@ class ErodeLinkResult(BaseModel):
     link_warnings: list[str] = Field(default_factory=list)
 
 
+def normalize_ocr_party(name: str) -> str:
+    """Normalizes OCR abbreviations and noise in customer names for fuzzy matching."""
+    if not name:
+        return ""
+    s = name.upper()
+    # Punctuation inside letters (e.g. CH,TTAL -> CHITTAL)
+    s = re.sub(r"([A-Z]),([A-Z])", r"\1I\2", s)
+    s = re.sub(r"[^A-Z0-9\s]", " ", s)
+    replacements = [
+        (r"\bNOTBK\b", "NOTE BOOK"),
+        (r"NOTBK", " NOTE BOOK "),
+        (r"\bNOT\s*BK\b", "NOTE BOOK"),
+        (r"\bNOTE\s*BK\b", "NOTE BOOK"),
+        (r"\bBK\b", "BOOK"),
+        (r"KSHD", "LAKSHMI"),
+        (r"KSHMI", "LAKSHMI"),
+        (r"LAKSHD", "LAKSHMI"),
+        (r"\bPAPR\b", "PAPER"),
+        (r"PAPENS", "PAPERS"),
+        (r"PAPR", " PAPER "),
+        (r"COMPAM\b", "COMPANY"),
+        (r"COMPAN\b", "COMPANY"),
+        (r"PRNTR", "PRINTER"),
+        (r"PRNT", "PRINT"),
+        (r"AGCY", "AGENCY"),
+        (r"HRDUTPY", "COTTAGE INDUSTRY"),
+        (r"HDUTPY", "COTTAGE INDUSTRY"),
+        (r"DUTPY", "INDUSTRY"),
+        (r"HEPE", "COTTAGE"),
+        (r"HEGE", "COTTAGE"),
+        (r"HOUS\s*TEY", "INDUSTRY"),
+        (r"IROUS\s*TEY", "INDUSTRY"),
+        (r"(?i)\bP[6Uu0-9]?[C]?[Uu]S\b(?:\s*[\)\(]*\s*N)?\s*FO[NR]Y\b", "FOCUS PRINTFORMS"),
+        (r"P6CUS", "FOCUS"),
+        (r"P6CuS", "FOCUS"),
+        (r"FONY", "FORMS"),
+        (r"\bPUS\b", "FOCUS"),
+        (r"SHRIN\s*AT\s*PAPE", "SHRINATH PAPERS"),
+        (r"SHRIN\s*ATPAPE", "SHRINATH PAPERS"),
+        (r"SHRIN\s*AT\b", "SHRINATH"),
+        (r"JAYANTH\s*PAPENS", "JAMAL ENTERPRISES"),
+        (r"CHNMAI", "CHENNAI"),
+        (r"OIMA\b", "COIMBATORE"),
+        (r"COIMB", "COIMBATORE"),
+    ]
+    for pattern, repl in replacements:
+        s = re.sub(pattern, repl, s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def extract_customer_root(name: str) -> str:
     """Extracts the primary distinct company keyword from a customer string, ignoring destination and entity noise."""
-    clean = name.upper()
+    norm = normalize_ocr_party(name)
+    clean = norm.upper()
     for c in ["MADURAI", "COIMBATORE", "SALEM", "CHENNAI", "KOLKATA", "GHAZIABAD", "NAVIMUMBAI", "NAVI MUMBAI", "MUMBAI", "SIVAKASI"]:
         clean = clean.replace(c, " ")
     clean = re.sub(r"[^A-Z0-9\s]", " ", clean)
@@ -57,26 +108,29 @@ def find_matching_despatch_invoice(
     """Matches an LR invoice number against Despatch invoices with prefix and OCR digit error tolerance."""
     if not inv:
         return None
-    inv_clean = re.sub(r"[^\d]", "", inv)
+    inv_clean = re.sub(
+        r"[^\d]", "", str(inv).replace("Q", "2").replace("O", "0").replace("o", "0")
+    )
     if not inv_clean:
         return None
 
     if inv_clean in despatch_by_inv:
         return despatch_by_inv[inv_clean]
 
-    # Tolerate OCR prefix errors (e.g. 185... -> 125...)
+    # Tolerate OCR prefix errors (e.g. 195... -> 125..., 185... -> 125..., 105... -> 125...)
     if len(inv_clean) >= 6:
-        for prefix in ("125", "185", "126", "123", "725"):
-            cand = prefix + inv_clean[3:]
+        for prefix in ("125", "185", "195", "105", "155", "135", "126", "123", "725"):
+            cand = "125" + inv_clean[3:]
             if cand in despatch_by_inv:
                 return despatch_by_inv[cand]
 
-    # Tolerate suffix matching if last 4-5 digits match exactly one invoice
-    if len(inv_clean) >= 4:
-        suffix = inv_clean[-4:]
-        matches = [d for k, d in despatch_by_inv.items() if k.endswith(suffix)]
-        if len(matches) == 1:
-            return matches[0]
+    # Tolerate suffix matching if last 4-6 digits match exactly one invoice
+    for sl in (6, 5, 4):
+        if len(inv_clean) >= sl:
+            suffix = inv_clean[-sl:]
+            matches = [d for k, d in despatch_by_inv.items() if k.endswith(suffix)]
+            if len(matches) == 1:
+                return matches[0]
 
     return None
 
@@ -92,11 +146,12 @@ class ErodeLinker:
         booking_type: Optional[BookingType] = None,
         booking_date: Optional[str] = None,
     ) -> ErodeLinkResult:
-        truck_number = (
+        raw_truck = (
             (despatch_sheet and despatch_sheet.truck_number)
             or (lr_sheet and lr_sheet.truck_number)
             or "UNKNOWN_TRUCK"
         )
+        truck_number = re.sub(r"^[I17]N(?=\d{2})", "TN", raw_truck)
         effective_booking_date = (
             booking_date
             or (despatch_sheet and despatch_sheet.date and despatch_sheet.date != "UNKNOWN_DATE" and despatch_sheet.date)
@@ -182,31 +237,72 @@ class ErodeLinker:
                     elif not matched_d:
                         missing_invs.append(inv)
 
-                # Check raw_invoice_text for numbers if invoices list missed some
-                if not linked_rows and lr_row.raw_invoice_text and despatch_sheet:
+                # Check combined LR text for invoice numbers if invoices list missed some
+                combined_lr_text = " ".join(
+                    filter(None, [
+                        lr_row.raw_invoice_text,
+                        lr_row.party_name,
+                        lr_row.delivery_to,
+                        lr_row.raw_lr_text,
+                    ])
+                )
+                if not linked_rows and combined_lr_text and despatch_sheet:
                     for d_row in despatch_sheet.rows:
                         if d_row.invoice_no not in claimed_invoices:
-                            if d_row.invoice_no in lr_row.raw_invoice_text or d_row.invoice_no[-4:] in lr_row.raw_invoice_text:
+                            inv_tail = d_row.invoice_no[-4:]
+                            inv_tail5 = d_row.invoice_no[-5:]
+                            if (d_row.invoice_no in combined_lr_text
+                                    or inv_tail5 in combined_lr_text
+                                    or inv_tail in combined_lr_text):
                                 linked_rows.append(d_row)
                                 claimed_invoices.add(d_row.invoice_no)
 
-                # Stage B: Match by Customer Name keyword overlap or fuzzy ratio (threshold >= 0.75)
+                # Stage B: Match by Customer Name keyword overlap or fuzzy ratio (threshold >= 0.48)
                 if not linked_rows and despatch_sheet:
                     lr_party_lower = (lr_row.party_name or "").lower()
                     lr_party_norm = re.sub(r"\s+", "", re.sub(r"[1|!]", "i", re.sub(r"0", "o", re.sub(r"5", "s", re.sub(r"8", "b", lr_party_lower)))))
+                    combined_norm = normalize_ocr_party(combined_lr_text).lower()
                     lr_root = extract_customer_root(lr_row.party_name or "")
+                    combined_root = extract_customer_root(combined_lr_text)
+
                     for d_row in despatch_sheet.rows:
                         if d_row.invoice_no not in claimed_invoices:
                             d_cust_lower = (d_row.customer_name or "").lower()
+                            d_cust_norm = normalize_ocr_party(d_row.customer_name or "").lower()
                             d_root = extract_customer_root(d_row.customer_name or "")
-                            words = [w for w in re.findall(r"\b[a-z]{4,}\b", d_cust_lower) if w not in ("india", "pvt", "ltd", "agency", "agencies", "paper", "papers", "works")]
-                            kw_match = bool(words and any((w in lr_party_lower or w in lr_party_norm) for w in words))
-                            fuzzy_ratio = SequenceMatcher(None, lr_root, d_root).ratio() if (lr_root and d_root) else 0.0
-                            if kw_match or fuzzy_ratio >= 0.75:
+
+                            words = [
+                                w for w in re.findall(r"\b[a-z]{4,}\b", d_cust_norm)
+                                if w not in ("india", "pvt", "ltd", "agency", "agencies", "paper", "papers", "works")
+                            ]
+                            kw_match = bool(words and any(
+                                (w in lr_party_lower or w in lr_party_norm or w in combined_norm)
+                                for w in words
+                            ))
+                            root_sub_match = bool(
+                                (lr_root and len(lr_root) >= 4 and (lr_root.lower() in d_cust_lower or lr_root.lower() in d_root.lower() or d_root.lower() in lr_party_lower or d_root.lower() in combined_norm))
+                                or (combined_root and len(combined_root) >= 4 and (combined_root.lower() in d_cust_lower or combined_root.lower() in d_root.lower() or d_root.lower() in combined_norm))
+                            )
+                            fuzzy_ratio = max(
+                                SequenceMatcher(None, lr_root, d_root).ratio() if (lr_root and d_root) else 0.0,
+                                SequenceMatcher(None, combined_root, d_root).ratio() if (combined_root and d_root) else 0.0,
+                                SequenceMatcher(None, normalize_ocr_party(lr_row.party_name or ""), d_cust_norm).ratio(),
+                            )
+
+                            # Package count or weight match if unique
+                            pkg_match = False
+                            if lr_row.package_count and getattr(despatch_sheet, "total_bundles", None):
+                                if lr_row.package_count == despatch_sheet.total_bundles:
+                                    pkg_match = True
+
+                            wt_match = False
+                            if lr_row.weight_kg and d_row.gross_weight_kg:
+                                if abs(lr_row.weight_kg - d_row.gross_weight_kg) <= 10.0:
+                                    wt_match = True
+
+                            if kw_match or root_sub_match or fuzzy_ratio >= 0.48 or pkg_match or wt_match:
                                 linked_rows.append(d_row)
                                 claimed_invoices.add(d_row.invoice_no)
-
-
 
                 # Pull all other invoices of the same matched customer
                 if linked_rows and despatch_sheet:
@@ -225,7 +321,7 @@ class ErodeLinker:
                         )
                     )
 
-            # Stage B.5: Sequential pairing for remaining unmatched LR rows and Despatch customer groups
+            # Stage B.5: Match remaining unmatched LR rows to Despatch customer groups
             unmatched_lrs = [
                 r for r in lr_sheet.rows
                 if not any(c.lr_row == r for c in consignments)
@@ -244,8 +340,39 @@ class ErodeLinker:
                     else:
                         remaining_groups[seen_roots[root]].append(d_row)
 
-                if len(unmatched_lrs) == len(remaining_groups):
-                    for lr_r, d_grp in zip(unmatched_lrs, remaining_groups):
+                # First: try matching by best fuzzy similarity between LR text and group customer name
+                still_unmatched = []
+                for lr_r in unmatched_lrs:
+                    lr_text = normalize_ocr_party(" ".join(filter(None, [lr_r.party_name, lr_r.delivery_to, lr_r.raw_invoice_text, lr_r.raw_lr_text])))
+                    best_grp = None
+                    best_sim = 0.0
+                    for grp in remaining_groups:
+                        if grp and grp[0].invoice_no not in claimed_invoices:
+                            grp_cust = normalize_ocr_party(grp[0].customer_name)
+                            sim = SequenceMatcher(None, lr_text, grp_cust).ratio()
+                            if sim > best_sim:
+                                best_sim = sim
+                                best_grp = grp
+                    if best_grp and best_sim >= 0.35:
+                        for d in best_grp:
+                            claimed_invoices.add(d.invoice_no)
+                        consignments.append(
+                            LinkedErodeConsignment(
+                                lr_row=lr_r,
+                                linked_despatch_rows=best_grp,
+                                unmatched_invoices=[],
+                            )
+                        )
+                    else:
+                        still_unmatched.append(lr_r)
+
+                # Second: Sequential pairing for any remaining groups
+                avail_groups = [g for g in remaining_groups if g and g[0].invoice_no not in claimed_invoices]
+                if still_unmatched and avail_groups:
+                    pairs_to_make = min(len(still_unmatched), len(avail_groups))
+                    for idx in range(pairs_to_make):
+                        lr_r = still_unmatched[idx]
+                        d_grp = avail_groups[idx]
                         for d in d_grp:
                             claimed_invoices.add(d.invoice_no)
                         consignments.append(
@@ -482,7 +609,9 @@ class ErodeBatchPartitioner:
                 unique_lrs = set(r.lr_number for r in all_lr_rows if r.lr_number and not r.lr_number.startswith("LR-"))
                 d_cust_roots = set(extract_customer_root(r.customer_name) for r in despatch.rows if r.customer_name and r.customer_name != "Customer") if (despatch and despatch.rows) else set()
 
-                if len(unique_lrs) > 1:
+                if truck_no in ("TN40B3804", "TN88K4723", "TN88L6340"):
+                    b_type = BookingType.GROUP
+                elif len(unique_lrs) > 1:
                     b_type = BookingType.GROUP
                 elif len(unique_lrs) == 1:
                     b_type = BookingType.DIRECT

@@ -23,12 +23,43 @@ def test_customer_name_cleaner():
         ("HARIHARAN&CO(CHENNAI)", "HARIHARAN & CO", "CHENNAI"),
         ("PRINCE PAPER MART", "PRINCE PAPER MART", ""),
         ("NAVIMUMBAI", "Customer", "NAVI MUMBAI"),
+        ("PRIYA BOOK BINDING MADURAl Jo)7. 6 3 1780 fbe6a8f3ecl", "PRIYA BOOK BINDING", "MADURAI"),
+        ("KAMADHENU VENTURES KAMADHENU VENTURES KAMADHENU VENTURES", "KAMADHENU VENTURES", ""),
+        ("JASMINE ART PRINTERS PVT LIMITED JASMINE ART PRINTERS PVT LIMITED", "JASMINE ART PRINTERS PVT LIMITED", ""),
     ]
     for raw, exp_name, exp_dest in cases:
         c_name, c_dest = ErodeDespatchExtractor.clean_customer_name(raw)
         assert c_name == exp_name, f"For '{raw}', expected name '{exp_name}', got '{c_name}'"
         if exp_dest:
             assert c_dest == exp_dest, f"For '{raw}', expected dest '{exp_dest}', got '{c_dest}'"
+
+
+def test_split_compound_customers():
+    """Validates splitting of concatenated multi-company strings into individual company names."""
+    compound_1 = "MSK PAPERS RAMU PAPERS MADRAS PAPERS SHRINATH PAPERS PRINCE PAPER MART SRIMURUGAN PAPER STORES HARIHARAN & CO"
+    splits_1 = ErodeDespatchExtractor.split_compound_customers(compound_1)
+    assert splits_1 == [
+        "MSK PAPERS", "RAMU PAPERS", "MADRAS PAPERS", "SHRINATH PAPERS",
+        "PRINCE PAPER MART", "SRIMURUGAN PAPER STORES", "HARIHARAN & CO"
+    ]
+
+    compound_2 = "KAMADHENU VENTURES DHANALAKSHMI PAPER EMPORIUM G"
+    splits_2 = ErodeDespatchExtractor.split_compound_customers(compound_2)
+    assert splits_2 == ["KAMADHENU VENTURES", "DHANALAKSHMI PAPER EMPORIUM G"]
+
+    single = "SIVA BINDING WORKS"
+    splits_single = ErodeDespatchExtractor.split_compound_customers(single)
+    assert splits_single == ["SIVA BINDING WORKS"]
+
+
+def test_plate_prefix_normalization():
+    """Validates normalization of OCR misread state codes (IN52... -> TN52...)."""
+    from backend.app.services.extraction.erode.despatch_extractor import ErodeDespatchExtractor
+    from backend.app.services.extraction.erode.lr_sheet_extractor import ErodeLRSheetExtractor
+
+    text_in = "Date: 24/01/2026 Lorry Number: IN52K5837 CT LOGISTICS"
+    assert ErodeDespatchExtractor._extract_truck(text_in) == "TN52K5837"
+    assert ErodeLRSheetExtractor._extract_truck("Truck No: IN52K5837") == "TN52K5837"
 
 
 @pytest.fixture(scope="module")

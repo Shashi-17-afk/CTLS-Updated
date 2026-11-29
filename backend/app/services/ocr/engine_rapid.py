@@ -157,78 +157,79 @@ class RapidPaddleOCREngine(BaseOCREngine):
         return score
 
     def _extract_with_orientation_detection(
-        self, img_arr: np.ndarray
+        self, img_arr: np.ndarray, hint_k: Optional[int] = None
     ) -> tuple[Optional[list], int, float, float]:
         """
         Executes OCR inference with multi-orientation detection (0°, 90°, 180°, 270°).
-        Applies a strict 5-condition early-exit optimization on 0° to avoid redundant passes.
+        Applies a strict early-exit optimization on the primary orientation to avoid redundant passes.
+        If hint_k is provided (e.g. from previous pages of the same document), it evaluates hint_k first.
         Returns:
             Tuple of (best_ocr_output, best_k, w_rot, h_rot) where k is rotation parameter for np.rot90.
         """
         h_orig, w_orig = img_arr.shape[:2]
 
-        # 1. Run standard 0° orientation first
-        out_0, _ = self._engine(img_arr)
-        score_0, conf_0, h_boxes_0, v_boxes_0, kw_0, num_0, top_kw_0 = self._evaluate_orientation_signals(
-            out_0, float(h_orig)
-        )
+        eval_order = [0, 1, 2, 3]
+        if hint_k is not None and hint_k in (0, 1, 2, 3):
+            eval_order = [hint_k] + [k for k in (0, 1, 2, 3) if k != hint_k]
 
-        # 2. Strict Early-Exit Optimization:
-        # If 0° is already strong, skip evaluating remaining rotations.
-        tot_boxes_0 = h_boxes_0 + v_boxes_0
-        h_ratio_0 = (h_boxes_0 / tot_boxes_0) if tot_boxes_0 > 0 else 0.0
+        candidates = {}
+        best_k = eval_order[0]
+        best_score = -1.0
 
-        early_exit_eligible = bool(
-            out_0
-            and score_0 >= 140.0                # Condition 1: Strong structural score
-            and conf_0 >= 0.78                  # Condition 2: Good token recognition confidence
-            and h_ratio_0 >= 0.75               # Condition 3: At least 75% horizontal text boxes
-            and (kw_0 >= 1 or num_0 >= 1)       # Condition 4: Verified logistics vocabulary or numbers
-        )
+        for idx, k in enumerate(eval_order):
+            if k == 0:
+                out_k, _ = self._engine(img_arr)
+                h_k, w_k = float(h_orig), float(w_orig)
+            else:
+                rot_img = np.ascontiguousarray(np.rot90(img_arr, k=k))
+                out_k, _ = self._engine(rot_img)
+                h_k, w_k = float(rot_img.shape[0]), float(rot_img.shape[1])
 
-        if early_exit_eligible:
-            logger.info(
-                "OCR orientation early-exit triggered at 0° (score=%.1f, conf=%.2f, h_ratio=%.2f, "
-                "keywords=%d, numerics=%d). Skipping rotations 90°, 180°, 270°.",
-                score_0,
-                conf_0,
-                h_ratio_0,
-                kw_0,
-                num_0,
+            score_k, conf_k, h_boxes_k, v_boxes_k, kw_k, num_k, _ = self._evaluate_orientation_signals(
+                out_k, h_k
             )
-            return out_0, 0, float(w_orig), float(h_orig)
+            candidates[k] = (out_k, score_k, w_k, h_k)
 
-        # 3. Targeted evaluation across candidate orientations:
-        candidates = {
-            0: (out_0, score_0, float(w_orig), float(h_orig))
-        }
-
-        best_k = 0
-        best_score = score_0
-
-        for k in (1, 2, 3):
-            rot_img = np.ascontiguousarray(np.rot90(img_arr, k=k))
-            out_k, _ = self._engine(rot_img)
-            score_k = self._score_ocr_orientation(out_k)
-            h_rot, w_rot = rot_img.shape[:2]
-            candidates[k] = (out_k, score_k, float(w_rot), float(h_rot))
-
-            if score_k > (best_score * 1.10) and out_k:
+            if score_k > best_score:
                 best_k = k
                 best_score = score_k
 
-            # Early break: 90° CCW (k=1) is by far the standard rotation for sideways scans.
-            # If k=1 has a decisive advantage over 0°, skip evaluating 180° and 270°.
-            if k == 1 and score_k >= 160.0 and score_k > score_0 * 1.5:
+            # Strict Early-Exit Optimization:
+            # If the primary candidate orientation is strong, skip evaluating remaining rotations.
+            tot_boxes_k = h_boxes_k + v_boxes_k
+            h_ratio_k = (h_boxes_k / tot_boxes_k) if tot_boxes_k > 0 else 0.0
+
+            early_exit_eligible = bool(
+                out_k
+                and score_k >= 140.0                # Condition 1: Strong structural score
+                and conf_k >= 0.78                  # Condition 2: Good token recognition confidence
+                and h_ratio_k >= 0.75               # Condition 3: At least 75% horizontal text boxes
+                and (kw_k >= 1 or num_k >= 1)       # Condition 4: Verified logistics vocabulary or numbers
+            )
+
+            if idx == 0 and early_exit_eligible:
+                logger.info(
+                    "OCR orientation early-exit triggered at %d° (score=%.1f, conf=%.2f, h_ratio=%.2f, "
+                    "keywords=%d, numerics=%d). Skipping other rotations.",
+                    k * 90,
+                    score_k,
+                    conf_k,
+                    h_ratio_k,
+                    kw_k,
+                    num_k,
+                )
+                return out_k, k, w_k, h_k
+
+            # Decisive advantage break: if k=1 (or current best) has massive lead over 0°
+            if k == 1 and score_k >= 160.0 and 0 in candidates and score_k > candidates[0][1] * 1.5:
                 break
 
         logger.info(
             "OCR orientation evaluation completed (early_exit=False). Selected rotation k=%d (%d° CCW) "
-            "with score=%.1f (vs 0° score=%.1f).",
+            "with score=%.1f.",
             best_k,
             best_k * 90,
             best_score,
-            score_0,
         )
 
         best_out, _, best_w, best_h = candidates[best_k]
@@ -258,7 +259,7 @@ class RapidPaddleOCREngine(BaseOCREngine):
                 orig_box.append([y, w_rot - x])
         return orig_box
 
-    def extract(self, image_input: Any) -> OCRResult:
+    def extract(self, image_input: Any, hint_k: Optional[int] = None) -> OCRResult:
         """
         Executes local OCR inference on the provided image input.
         """
@@ -270,7 +271,9 @@ class RapidPaddleOCREngine(BaseOCREngine):
 
         try:
             # 2. Multi-orientation OCR inference (evaluates 0°, 90°, 180°, 270°)
-            ocr_output, best_k, w_rot, h_rot = self._extract_with_orientation_detection(preprocessed_img)
+            ocr_output, best_k, w_rot, h_rot = self._extract_with_orientation_detection(
+                preprocessed_img, hint_k=hint_k
+            )
         except Exception as err:
             logger.error("Error during OCR inference: %s", err.__class__.__name__)
             raise RuntimeError(f"OCR inference execution failed: {err.__class__.__name__}") from err
@@ -362,4 +365,5 @@ class RapidPaddleOCREngine(BaseOCREngine):
             mean_confidence=mean_conf,
             char_count=char_count,
             word_count=word_count,
+            orientation_k=best_k,
         )

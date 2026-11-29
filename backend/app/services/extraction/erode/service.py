@@ -49,6 +49,7 @@ class ErodeExtractionService:
         # Track last-known customer/destination across consecutive Despatch pages (cross-page forward-fill)
         _last_despatch_customer: Optional[str] = None
         _last_despatch_dest: Optional[str] = None
+        _dominant_orientation_k: Optional[int] = None
 
         try:
             for page_idx in range(len(doc)):
@@ -72,7 +73,9 @@ class ErodeExtractionService:
                 ocr_result = None
 
                 if (not text or len(text.strip()) < 40) and ocr_engine:
-                    ocr_result = ocr_engine.extract(page_image)
+                    ocr_result = ocr_engine.extract(page_image, hint_k=_dominant_orientation_k)
+                    if ocr_result and getattr(ocr_result, "orientation_k", None) is not None:
+                        _dominant_orientation_k = ocr_result.orientation_k
                     text = ocr_result.text
 
                 # Classify page
@@ -113,7 +116,10 @@ class ErodeExtractionService:
                             img_high = cv2.cvtColor(img_high, cv2.COLOR_RGBA2RGB)
                         elif pix_high.n == 3:
                             img_high = cv2.cvtColor(img_high, cv2.COLOR_RGB2BGR)
-                        high_res = ocr_engine.extract(Image.fromarray(cv2.cvtColor(img_high, cv2.COLOR_BGR2RGB)))
+                        high_res = ocr_engine.extract(
+                            Image.fromarray(cv2.cvtColor(img_high, cv2.COLOR_BGR2RGB)),
+                            hint_k=_dominant_orientation_k,
+                        )
                         high_despatch = ErodeDespatchExtractor.extract(
                             high_res.text,
                             page_number=page_num,

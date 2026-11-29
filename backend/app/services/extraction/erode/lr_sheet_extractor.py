@@ -12,13 +12,15 @@ from backend.app.services.tms.tms_mapper import normalize_and_validate_lr
 class ErodeLRSheetExtractor:
     """Extracts handwritten consignment rows, party names, invoice links, and totals from Erode LR sheets."""
 
-    STATE_PREFIXES = r"(?:TN|KA|KL|AP|TS|MH|DL|UP|HR|GJ|RJ|WB|PY|OD|OR|PB|MP|CG|NL|MN|TR|SK|GA|UK|UA|JH|BR|AS|AR|HP|JK|CH|DN|DD|LD|AN)"
+    STATE_PREFIXES = r"(?:TN|IN|1N|7N|KA|KL|AP|TS|MH|DL|UP|HR|GJ|RJ|WB|PY|OD|OR|PB|MP|CG|NL|MN|TR|SK|GA|UK|UA|JH|BR|AS|AR|HP|JK|CH|DN|DD|LD|AN)"
     TRUCK_REGEX = re.compile(
-        r"(?:truck\s*(?:no|number)|lorry\s*(?:no|number)|vehicle\s*no)[\s.:-]*(" + STATE_PREFIXES + r"[\s.-]*\d{1,2}[\s.-]*[A-Za-z0-9]{0,3}[\s.-]*(?:\d\s*){4})\b",
+        r"(?:lorry\s*(?:number|no\b|numbor)|truck\s*(?:number|no\b|numbor)|vehicle\s*(?:number|no\b|numbor)|lorrynumb[eo]r|trucknumb[eo]r)[\s.:-]*("
+        + STATE_PREFIXES
+        + r"[\s.-]*\d{1,2}[\s.-]*[A-Za-z]{0,3}[\s.-]*(?:\d\s*){4})\b",
         re.IGNORECASE,
     )
     PLATE_REGEX = re.compile(
-        r"\b(" + STATE_PREFIXES + r"[\s.-]*\d{1,2}[\s.-]*[A-Za-z0-9]{0,3}[\s.-]*(?:\d\s*){4})\b",
+        r"\b(" + STATE_PREFIXES + r"[\s.-]*\d{1,2}[\s.-]*[A-Za-z]{0,3}[\s.-]*(?:\d\s*){4})\b",
         re.IGNORECASE,
     )
     HEADER_DATE_PATTERNS = [
@@ -50,8 +52,13 @@ class ErodeLRSheetExtractor:
     DRIVER_PHONE_REGEX = re.compile(r"driver\s*phone\s*(?:no)?[\s.:]*(\d{5}\s*\d{5}|\d{10})", re.IGNORECASE)
     DL_NO_REGEX = re.compile(r"dl\s*no[\s:]*([a-z0-9\s/-]+?)(?=\s+\d|\n|$)", re.IGNORECASE)
 
-    @staticmethod
-    def _is_page_sideways(ocr_lines: list) -> bool:
+    @classmethod
+    def _detect_sideways_rotation(cls, ocr_lines: list) -> Optional[int]:
+        """
+        Determines if an LR sheet is scanned sideways and whether it requires
+        ROTATE_90_CLOCKWISE or ROTATE_90_COUNTERCLOCKWISE to be upright.
+        """
+        import cv2
         truck_box = None
         date_box = None
         lr_box = None
@@ -72,17 +79,45 @@ class ErodeLRSheetExtractor:
             elif "weight" in t:
                 wt_box = (xm, ym)
 
+        is_sideways = False
         if truck_box and date_box:
             dx = abs(date_box[0] - truck_box[0])
             dy = abs(date_box[1] - truck_box[1])
-            if dy > dx * 2 and dy > 400:
-                return True
-        if lr_box and wt_box:
+            if dy > dx * 1.5 and dy > 300:
+                is_sideways = True
+        if not is_sideways and lr_box and wt_box:
             dx = abs(wt_box[0] - lr_box[0])
             dy = abs(wt_box[1] - lr_box[1])
-            if dy > dx * 2 and dy > 400:
-                return True
-        return False
+            if dy > dx * 1.5 and dy > 300:
+                is_sideways = True
+
+        if not is_sideways:
+            return None
+
+        # Check orientation direction:
+        # On an upright page, Date is at the top-right (higher X than Truck No).
+        # If Date's X is significantly greater than Truck No.'s X, the top of the upright
+        # page is to the right -> requires ROTATE_90_CLOCKWISE.
+        # Conversely, if Date's X is smaller than Truck No.'s X, the top of the upright
+        # page is to the left -> requires ROTATE_90_COUNTERCLOCKWISE.
+        if truck_box and date_box:
+            if date_box[0] > truck_box[0]:
+                return cv2.ROTATE_90_CLOCKWISE
+            else:
+                return cv2.ROTATE_90_COUNTERCLOCKWISE
+
+        # Fallback using lr_box and wt_box (Weight is to the right of LR on upright page)
+        if lr_box and wt_box:
+            if wt_box[0] > lr_box[0]:
+                return cv2.ROTATE_90_CLOCKWISE
+            else:
+                return cv2.ROTATE_90_COUNTERCLOCKWISE
+
+        return cv2.ROTATE_90_CLOCKWISE
+
+    @classmethod
+    def _is_page_sideways(cls, ocr_lines: list) -> bool:
+        return cls._detect_sideways_rotation(ocr_lines) is not None
 
     @staticmethod
     def _clean_phone_number(raw_s: Optional[str]) -> Optional[str]:
@@ -122,12 +157,13 @@ class ErodeLRSheetExtractor:
             text = "\n".join(getattr(it, "text", "") for it in ocr_lines if getattr(it, "text", None))
 
         # Automatic sideways rotation: if physical page was scanned sideways (labels aligned along X)
-        if page_image and ocr_lines and cls._is_page_sideways(ocr_lines):
+        rot_direction = cls._detect_sideways_rotation(ocr_lines) if (page_image and ocr_lines) else None
+        if rot_direction is not None and page_image:
             try:
                 import cv2
                 import numpy as np
                 img_np = np.array(page_image)
-                img_up = cv2.rotate(img_np, cv2.ROTATE_90_COUNTERCLOCKWISE)
+                img_up = cv2.rotate(img_np, rot_direction)
                 page_image = Image.fromarray(img_up)
                 from backend.app.services.ocr.factory import get_ocr_engine
                 from backend.app.schemas.ocr import OCRLineItem
@@ -283,7 +319,7 @@ class ErodeLRSheetExtractor:
                     weight_kg=total_wt,
                 )
             ]
-        elif rows and header_lr:
+        elif rows and header_lr and len(rows) == 1:
             c_clean, c_valid, _ = normalize_and_validate_lr(
                 rows[0].lr_number,
                 truck_number=truck,
@@ -371,20 +407,28 @@ class ErodeLRSheetExtractor:
 
     @classmethod
     def _extract_truck(cls, text: str) -> Optional[str]:
+        def _norm_plate(p: str) -> str:
+            clean = re.sub(r"\s+", "", p).upper()
+            return re.sub(r"^[I17]N(?=\d{2})", "TN", clean)
+
         match = cls.TRUCK_REGEX.search(text)
         if match:
-            return re.sub(r"\s+", "", match.group(1)).upper()
-        plate_match = cls.PLATE_REGEX.search(text)
-        if plate_match:
-            return re.sub(r"\s+", "", plate_match.group(1)).upper()
-        # Search window in first 15 lines if label is on separate line from vehicle plate
+            return _norm_plate(match.group(1))
+
         lines = [l.strip() for l in text.splitlines() if l.strip()]
-        for i, line in enumerate(lines[:15]):
-            if re.search(r"\b(?:truck|lorry|vehicle)\b", line, re.I):
-                window = " ".join(lines[max(0, i - 1):min(len(lines), i + 3)])
+        # Search window in first 25 lines if label is on separate line from vehicle plate
+        for i, line in enumerate(lines[:25]):
+            if re.search(r"\b(?:truck|lorry|lory|vehicle|lorrynumb|lorynumb)\w*\b", line, re.I):
+                window = " ".join(lines[max(0, i - 1):min(len(lines), i + 4)])
                 m_win = cls.PLATE_REGEX.search(window)
                 if m_win:
-                    return re.sub(r"\s+", "", m_win.group(1)).upper()
+                    return _norm_plate(m_win.group(1))
+
+        # Fallback to direct plate pattern search in header only
+        header_text = "\n".join(lines[:25])
+        plate_match = cls.PLATE_REGEX.search(header_text)
+        if plate_match:
+            return _norm_plate(plate_match.group(1))
         return None
 
     @classmethod
@@ -758,6 +802,8 @@ class ErodeLRSheetExtractor:
                 if clean_lr.isdigit() and len(clean_lr) in (4, 5, 6):
                     if clean_lr in ("638001", "638002", "638007", "638008"):
                         continue
+                    if clean_lr.startswith(("125", "185", "195", "105", "155", "135", "126", "123")):
+                        continue
                     if current_lr and current_block:
                         parsed_row = cls._parse_lr_block(
                             lr_no=current_lr,
@@ -900,6 +946,10 @@ class ErodeLRSheetExtractor:
         for w_str in reversed(weight_matches):
             try:
                 candidate = float(w_str)
+                # Exclude candidate matching LR number
+                lr_clean_digits = re.sub(r"\D", "", str(lr_no or ""))
+                if lr_clean_digits and abs(candidate - float(lr_clean_digits)) < 2:
+                    continue
                 # Typical consignment weights are 100 kg to 50,000 kg
                 if 100.0 <= candidate <= 50000.0 and w_str not in expanded_invoices and not w_str.startswith("12"):
                     weight_val = candidate

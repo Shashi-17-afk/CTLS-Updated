@@ -27,13 +27,14 @@ class OCRResult(BaseModel):
     )
     char_count: int = Field(default=0, ge=0)
     word_count: int = Field(default=0, ge=0)
+    orientation_k: int = Field(default=0, ge=0, le=3, description="Detected rotation k (k*90° CCW)")
 
 
 class BaseOCREngine(ABC):
     """Abstract Base Class for pluggable local OCR engines."""
 
     @abstractmethod
-    def extract(self, image: Any) -> OCRResult:
+    def extract(self, image: Any, hint_k: Optional[int] = None) -> OCRResult:
         """
         Executes local OCR inference on an image.
 
