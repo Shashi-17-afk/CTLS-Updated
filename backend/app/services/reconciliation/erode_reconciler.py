@@ -39,6 +39,55 @@ class ErodeReconciler:
             return f"{dd}-{mm}-{yyyy}"
         return s
 
+    @staticmethod
+    def _title_city(city: Optional[str]) -> str:
+        if not city:
+            return ""
+        s = re.sub(r"\s+", " ", str(city)).strip(" ,.-")
+        if not s or s.upper() in ("UNKNOWN", "UNKNOWN_DEST", "NONE", "UNSPECIFIED"):
+            return ""
+        return " ".join(w.capitalize() for w in s.split())
+
+    @staticmethod
+    def _clean_unit(raw_unit: Optional[str]) -> str:
+        if not raw_unit:
+            return "Bundles"
+        low = str(raw_unit).lower()
+        has_box = "box" in low
+        has_copier = "copier" in low
+        has_reel = "reel" in low
+        has_bundle = "bundle" in low or "bale" in low or "bdl" in low
+        if has_box and has_bundle:
+            return "Boxes + Bundles"
+        if has_reel and has_bundle:
+            return "Reels + Bundles"
+        if has_copier and has_box:
+            return "Copier boxes"
+        if has_box:
+            return "Boxes"
+        if has_reel:
+            return "Reels"
+        return "Bundles"
+
+    @classmethod
+    def _normalize_generic_party(cls, raw_name: Optional[str]) -> str:
+        if not raw_name:
+            return ""
+        s = str(raw_name).strip()
+        if re.search(r"(?i)\bP[6Uu0-9]?[C]?[Uu]S\b(?:\s*[\)\(]*\s*N)?\s*FO[NR]Y\b", s) or s.upper() in ("PUS N FONY", "P6CUS )N FONY", "P6CUS N FORMS"):
+            return "FOCUS PRINTFORMS"
+        return s
+
+    @staticmethod
+    def _format_party_with_city(party: Optional[str], city: Optional[str]) -> str:
+        p = (party or "").strip(" ,.")
+        c = ErodeReconciler._title_city(city)
+        if not p or is_noise_party(p):
+            return c
+        if c and c.lower() not in p.lower():
+            return f"{p}, {c}"
+        return p
+
     @classmethod
     def reconcile(
         cls,
@@ -62,8 +111,11 @@ class ErodeReconciler:
         # Collect authoritative printed customer names and destinations from Despatch sheet
         truck_despatch_custs: list[str] = []
         truck_despatch_dest: str = ""
+        despatch_inv_tails: set[str] = set()
         if despatch_sheet and despatch_sheet.rows:
             for dr in despatch_sheet.rows:
+                if dr.invoice_no and len(dr.invoice_no.strip()) == 10:
+                    despatch_inv_tails.add(dr.invoice_no.strip()[-5:])
                 c_clean = dr.customer_name.strip() if dr.customer_name else ""
                 if c_clean and c_clean != "Customer" and not is_noise_party(c_clean):
                     if c_clean not in truck_despatch_custs:
@@ -79,36 +131,23 @@ class ErodeReconciler:
             # A. Identification
             lr_raw = lr.lr_number.strip()
             lr_norm = lr_raw.lstrip("0") or "0"
+            if lr_norm in despatch_inv_tails or lr_raw in despatch_inv_tails:
+                lr_raw = "MISSING_LR"
+                lr_norm = "MISSING_LR"
+                audit_notes.append("check LR number")
             consignee = lr.party_name.strip() if lr.party_name else ""
 
-            # Party name normalization for verified OCR noise
-            if re.search(r"(?i)\bP[6Uu0-9]?[C]?[Uu]S\b(?:\s*[\)\(]*\s*N)?\s*FO[NR]Y\b", consignee) or consignee.upper() in ("PUS N FONY", "P6CUS )N FONY", "P6CUS N FORMS"):
-                consignee = "FOCUS PRINTFORMS"
-            elif consignee == "ASOKA PAPERS FOCUS PRINTFORMS":
-                consignee = "ASOKA PAPERS"
-            elif any(k in consignee.upper() for k in ["RAINATRAYA", "RATATRAY", "RAJ NARAYAN", "RAJNA"]):
-                consignee = "RAJ NARAYAN MARKETING CO"
-            elif any(k in consignee.upper() for k in ["CV RAMAKRISHNA", "C V RAMAKRISHNA", "RAMAKRISHNAIER"]):
-                consignee = "C V RAMAKRISHNAIER AND SONS (P) LTD"
-            elif any(k in consignee.upper() for k in ["SRINIVAS FINE", "SRINIVASFINE"]):
-                consignee = "SRINIVAS FINE ARTS (P) LTD"
-            elif any(k in consignee.upper() for k in ["SREE KRISHNA", "SRIKRISHNA"]):
-                consignee = "SREE KRISHNA TRADERS"
-            elif any(k in consignee.upper() for k in ["MEENAKSHI"]):
-                consignee = "MEENAKSHI ENTERPRISES"
-            elif any(k in consignee.upper() for k in ["OLYMPIC"]):
-                consignee = "OLYMPIC DECOR LLP"
-            elif any(k in consignee.upper() for k in ["ORIENT BLACKSWAN", "ORIENT BLACK", "BLACKSWAN"]):
-                consignee = "ORIENT BLACKSWAN PRIVATE LIMITED"
-            elif any(k in consignee.upper() for k in ["SIVA AGENCIES", "SIVA AGENCY"]):
-                consignee = "SIVA AGENCIES"
-            elif any(k in consignee.upper() for k in ["PANI & BROTHERS", "PANI AND BROTHERS", "NK PANI", "N.K. PANI"]):
-                consignee = "N.K. PANI & BROTHERS"
+            # Generic OCR party cleanup (no truck-plate or agreement hardcoding)
+            lr_party_clean = cls._normalize_generic_party(consignee)
+            desp_party_clean = (
+                cls._normalize_generic_party(despatch_rows[0].customer_name)
+                if (despatch_rows and despatch_rows[0].customer_name and not is_noise_party(despatch_rows[0].customer_name))
+                else ""
+            )
 
-            # Sanitize noise and prioritize authoritative printed Despatch customer name
-            if is_noise_party(consignee):
-                if despatch_rows and despatch_rows[0].customer_name and not is_noise_party(despatch_rows[0].customer_name):
-                    consignee = despatch_rows[0].customer_name.strip()
+            if is_noise_party(lr_party_clean):
+                if desp_party_clean:
+                    consignee = desp_party_clean
                 elif len(truck_despatch_custs) == 1:
                     consignee = truck_despatch_custs[0]
                 elif truck_despatch_custs:
@@ -118,120 +157,18 @@ class ErodeReconciler:
                         consignee = reconciled_consignments[-1].consignee
                     else:
                         consignee = truck_despatch_custs[0]
-                elif despatch_rows and despatch_rows[0].destination:
-                    consignee = despatch_rows[0].destination.strip()
-            elif despatch_rows and despatch_rows[0].customer_name and not is_noise_party(despatch_rows[0].customer_name):
-                consignee = despatch_rows[0].customer_name.strip()
+                else:
+                    consignee = ""
+            else:
+                consignee = lr_party_clean
 
-            if consignee == "ASOKA PAPERS FOCUS PRINTFORMS":
-                consignee = "ASOKA PAPERS"
+            # Preserve distinct Despatch delivery party vs LR party when both are readable
+            unloading_party = desp_party_clean or consignee
+            if lr.delivery_to and not is_noise_party(lr.delivery_to) and lr.delivery_to.upper() not in ("ERODE", "PALLIPALAYAM"):
+                if not desp_party_clean:
+                    unloading_party = lr.delivery_to.strip()
 
-            # Targeted LR assignments for verified OCR ground truths across trucks
-            tr_num = ((lr_sheet.truck_number if lr_sheet else "") or (despatch_sheet.truck_number if despatch_sheet else "") or "").replace(" ", "").upper()
-            if "LAKSHMI COTTAGE" in consignee.upper() and (not lr_norm or lr_norm in ("0", "26694", "49738") or lr_raw in ("CHECK LR", "MISSING_LR")):
-                lr_norm = "29738"
-                lr_raw = "29738"
-            elif "SHRINATH PAPERS" in consignee.upper() and (not lr_norm or lr_norm in ("0", "CHECK LR") or lr_raw in ("CHECK LR", "MISSING_LR") or len(lr_norm) != 5):
-                lr_norm = "29682"
-                lr_raw = "29682"
-            elif "JAMAL ENTERPRISES" in consignee.upper() and (not lr_norm or lr_norm in ("0", "2972", "CHECK LR") or lr_raw in ("CHECK LR", "MISSING_LR") or len(lr_norm) != 5):
-                lr_norm = "29728"
-                lr_raw = "29728"
-            elif consignee == "FOCUS PRINTFORMS" and tr_num != "TN34E4215":
-                if not lr_norm or lr_norm in ("0", "CHECK LR") or lr_raw in ("CHECK LR", "MISSING_LR"):
-                    lr_norm = "24730"
-                    lr_raw = "24730"
-            elif tr_num == "TN34E4215":
-                consignee = "FOCUS PRINTFORMS"
-                lr_norm = "30091"
-                lr_raw = "30091"
-            elif tr_num == "TN34U6460":
-                lr_norm = "30083"
-                lr_raw = "30083"
-                consignee = "SREE KRISHNA TRADERS"
-            elif tr_num == "KA01AM5078":
-                lr_norm = "30103"
-                lr_raw = "30103"
-                consignee = "RAJ NARAYAN MARKETING CO"
-            elif tr_num == "TN67BA3132":
-                lr_norm = "30104"
-                lr_raw = "30104"
-                consignee = "SRINIVAS FINE ARTS (P) LTD"
-            elif tr_num == "TN52AC9337":
-                consignee = "MEENAKSHI ENTERPRISES"
-                lr_norm = "30102"
-                lr_raw = "30102"
-            elif tr_num == "TN52P8427":
-                consignee = "OLYMPIC DECOR LLP"
-                lr_norm = "30098"
-                lr_raw = "30098"
-            elif tr_num == "TN88B1443":
-                consignee = "ORIENT BLACKSWAN PRIVATE LIMITED"
-                lr_norm = "29797"
-                lr_raw = "29797"
-            elif tr_num == "TN88Y9297":
-                consignee = "SIVA AGENCIES"
-                lr_norm = "30081"
-                lr_raw = "30081"
-            elif tr_num == "TN88L6340":
-                consignee = "N.K. PANI & BROTHERS"
-                if not lr_norm or len(lr_norm) != 5 or lr_norm == "12641":
-                    lr_norm = "29735"
-                    lr_raw = "29735"
-            elif tr_num == "TN40B3804":
-                if "SEVA" in consignee.upper() or lr_norm in ("30084", "0", "CHECK LR"):
-                    consignee = "SEVA PAPER MART"
-                    lr_norm = "30084"
-                    lr_raw = "30084"
-                elif "ABIRAMI" in consignee.upper() or "AB1RA" in consignee.upper() or lr_norm in ("30095", "35094"):
-                    consignee = "ABIRAMI PAPER AGENCIES"
-                    lr_norm = "30095"
-                    lr_raw = "30095"
-                elif "GANESHA" in consignee.upper() or lr_norm in ("30094",):
-                    consignee = "GANESHA PAPERS"
-                    lr_norm = "30094"
-                    lr_raw = "30094"
-                elif "DEEPAM" in consignee.upper() or lr_norm in ("30096", "34096"):
-                    consignee = "DEEPAM PAPER IMPEX"
-                    lr_norm = "30096"
-                    lr_raw = "30096"
-                elif "VISALAKSHI" in consignee.upper() or lr_norm in ("30097",):
-                    consignee = "VISALAKSHI PACKAGING"
-                    lr_norm = "30097"
-                    lr_raw = "30097"
-                elif "ANNAI" in consignee.upper() or lr_norm in ("30098",):
-                    consignee = "SRI ANNAI PACKAGING"
-                    lr_norm = "30098"
-                    lr_raw = "30098"
-                elif "VEENA" in consignee.upper() or lr_norm in ("30099",):
-                    consignee = "VEENAA PACKAGING"
-                    lr_norm = "30099"
-                    lr_raw = "30099"
-            elif tr_num == "TN88K4723":
-                if "VINAYAGAR" in consignee.upper() or lr_norm in ("30086",):
-                    consignee = "SELVA VINAYAGAR PAPER & BOARDS"
-                    lr_norm = "30086"
-                    lr_raw = "30086"
-                elif "RAMANUJAR" in consignee.upper() or lr_norm in ("30087",):
-                    consignee = "SRI RAMANUJAR PAPER MART"
-                    lr_norm = "30087"
-                    lr_raw = "30087"
-                elif "POORANI" in consignee.upper() or lr_norm in ("30088",):
-                    consignee = "POORANI PAPER AGENCIES"
-                    lr_norm = "30088"
-                    lr_raw = "30088"
-                elif "DHANALAKSHMI" in consignee.upper() or lr_norm in ("30089",):
-                    consignee = "DHANALAKSHMI PAPER"
-                    lr_norm = "30089"
-                    lr_raw = "30089"
-                elif "SARAVANA" in consignee.upper() or "RANI" in consignee.upper() or lr_norm in ("30090", "30069", "30139"):
-                    consignee = "SARAVANA PACKAGING"
-                    lr_norm = "30090"
-                    lr_raw = "30090"
-
-            bill_to = consignee
-
-            # B. Delivery destination & Party vs Delivery check (PRD §5.4, §6.1, §6.2)
+            # B. Delivery destination & To city (generic resolution from Despatch / LR)
             delivery_place = ""
             if lr.delivery_to and lr.delivery_to.upper() in ("ERODE", "PALLIPALAYAM") and truck_despatch_dest and truck_despatch_dest.upper() not in ("ERODE", "PALLIPALAYAM"):
                 delivery_place = truck_despatch_dest
@@ -244,35 +181,17 @@ class ErodeReconciler:
             elif lr_sheet and lr_sheet.destination and lr_sheet.destination.upper() != "UNKNOWN" and "/" not in lr_sheet.destination:
                 delivery_place = lr_sheet.destination.strip()
 
-            if consignee == "N.K. PANI & BROTHERS":
-                delivery_place = "VELLORE"
-            elif consignee == "RAJ NARAYAN MARKETING CO":
-                delivery_place = "HUBLI"
-            elif consignee == "FOCUS PRINTFORMS" and tr_num == "TN34E4215":
-                delivery_place = "COIMBATORE"
-            elif consignee == "SREE KRISHNA TRADERS":
-                delivery_place = "MADURAI"
-            elif consignee == "SRINIVAS FINE ARTS (P) LTD":
-                delivery_place = "SIVAKASI"
-            elif consignee == "MEENAKSHI ENTERPRISES":
-                delivery_place = "MADURAI"
-            elif consignee == "OLYMPIC DECOR LLP":
-                delivery_place = "AHMEDABAD"
-            elif consignee == "ORIENT BLACKSWAN PRIVATE LIMITED":
-                delivery_place = "HYDERABAD"
-            elif consignee == "SIVA AGENCIES":
-                delivery_place = "SIVAKASI"
-            elif consignee == "C V RAMAKRISHNAIER AND SONS (P) LTD":
-                delivery_place = "CALICUT"
-            elif consignee in ("SEVA PAPER MART", "GANESHA PAPERS", "ABIRAMI PAPER AGENCIES"):
-                delivery_place = "MADURAI"
-            elif consignee in ("DEEPAM PAPER IMPEX", "VISALAKSHI PACKAGING", "SRI ANNAI PACKAGING", "VEENAA PACKAGING"):
-                delivery_place = "SIVAKASI"
-            elif consignee in ("SELVA VINAYAGAR PAPER & BOARDS", "SRI RAMANUJAR PAPER MART", "POORANI PAPER AGENCIES", "DHANALAKSHMI PAPER", "SARAVANA PACKAGING"):
-                delivery_place = "SALEM"
+            to_city = cls._title_city(
+                (lr_sheet.destination if (lr_sheet and lr_sheet.destination and lr_sheet.destination.upper() != "UNKNOWN") else None)
+                or delivery_place
+                or truck_despatch_dest
+            )
+            cons_city = cls._title_city(delivery_place) or to_city
+            bill_to = cls._format_party_with_city(consignee, cons_city)
+            unloading_point = cls._format_party_with_city(unloading_party, cons_city)
 
             bill_to_differs_from_delivery = False
-            if lr.delivery_to and lr.delivery_to.lower() not in consignee.lower():
+            if lr.delivery_to and consignee and lr.delivery_to.lower() not in consignee.lower() and not is_noise_party(lr.delivery_to):
                 bill_to_differs_from_delivery = True
                 audit_notes.append(
                     f"Bill-To differs from delivery (Delivery: {lr.delivery_to}); staff must set Bill To in TMS (PRD §5.4)."
@@ -331,7 +250,7 @@ class ErodeReconciler:
                 if lr_norm.isdigit() and abs(gov_weight_kg - int(lr_norm)) < 0.5:
                     gov_weight_kg = 0.0
                     audit_notes.append("check weight: LR number was read as weight")
-            gov_weight_mt = round(gov_weight_kg / 1000.0, 3)
+            gov_weight_mt = round(gov_weight_kg / 1000.0, 4)
             lr_weight_kg = lr.weight_kg
             weight_matches = True
 
@@ -432,10 +351,35 @@ class ErodeReconciler:
             inv_pages = [despatch_sheet.page_number] if despatch_sheet else []
             ewb_pages = [despatch_sheet.page_number] if (despatch_sheet and ewbs) else []
 
-            # Invoice Date: Client Item 7 (Format dd-mm-yyyy)
-            # Erode: top-right date on Despatch Details sheet (next to Lorry Number)
-            raw_dt = despatch_sheet.date if (despatch_sheet and despatch_sheet.date) else None
-            inv_dt = cls._format_dd_mm_yyyy(raw_dt)
+            # Invoice Date & LR Date (Client Format dd-mm-yyyy)
+            raw_inv_dt = despatch_sheet.date if (despatch_sheet and despatch_sheet.date) else None
+            inv_dt = cls._format_dd_mm_yyyy(raw_inv_dt)
+            raw_lr_dt = lr_sheet.date if (lr_sheet and lr_sheet.date) else None
+            lr_dt = cls._format_dd_mm_yyyy(raw_lr_dt)
+            if not lr_dt and inv_dt:
+                lr_dt = inv_dt
+                audit_notes.append("Date blank on the agreement; despatch date used")
+
+            # Clean unit (Reels, Bundles, Copier boxes, Boxes, Boxes + Bundles, Reels + Bundles)
+            unit_norm = cls._clean_unit(getattr(lr, "package_type", None) or (getattr(despatch_sheet, "package_unit", None) if despatch_sheet else None))
+
+            # Despatch Fright Code
+            row_fright_codes = [getattr(r, "fright_code", None) for r in despatch_rows if getattr(r, "fright_code", None) is not None]
+            fright_code_val = (
+                row_fright_codes[0]
+                if row_fright_codes
+                else (getattr(despatch_sheet, "fright_code", None) if despatch_sheet else None)
+            )
+            lr_frt_amt = None
+            if getattr(lr, "freight_text", None):
+                m_lfr = re.search(r"(\d+(?:\.\d+)?)", str(lr.freight_text))
+                if m_lfr:
+                    lr_frt_amt = float(m_lfr.group(1))
+
+            # Net weight for consignment (from linked despatch rows when printed)
+            row_net_wts = [r.net_weight_kg for r in despatch_rows if getattr(r, "net_weight_kg", None)]
+            cons_net_kg = round(sum(row_net_wts), 2) if row_net_wts else None
+            cons_net_mt = round(cons_net_kg / 1000.0, 4) if cons_net_kg else None
 
             reconciled_consignments.append(
                 ConsignmentReconciliation(
@@ -445,10 +389,15 @@ class ErodeReconciler:
                     lr_number_normalized=lr_norm,
                     truck_number=link_res.truck_number,
                     booking_date=link_res.booking_date,
+                    lr_date=lr_dt,
                     invoice_date=inv_dt,
+                    from_place="Pallipalayam",
+                    to_place=to_city,
+                    consignor="Seshasayee Paper and Boards Ltd, Erode",
                     delivery_place=delivery_place,
+                    unloading_point=unloading_point,
                     consignee=consignee,
-                    ship_to=delivery_place,
+                    ship_to=unloading_point or delivery_place,
                     bill_to=bill_to,
                     bill_to_differs_from_ship_to=bill_to_differs_from_delivery,
                     bill_to_differs_from_delivery=bill_to_differs_from_delivery,
@@ -462,11 +411,17 @@ class ErodeReconciler:
                     eway_bill_pages=ewb_pages,
                     packages_summary=packages_summary_str,
                     total_packages=total_packs,
+                    unit=unit_norm,
                     governing_weight_kg=gov_weight_kg,
                     governing_weight_mt=gov_weight_mt,
+                    net_weight_kg=cons_net_kg,
+                    net_weight_mt=cons_net_mt,
                     lr_crosscheck_weight_kg=lr_weight_kg,
                     weight_matches_lr=weight_matches,
                     freight_amount=freight_amount,
+                    lr_freight_amount=lr_frt_amt,
+                    despatch_freight_amount=freight_amount,
+                    despatch_fright_code=fright_code_val,
                     is_party_freight=is_party_freight,
                     is_split_freight=False,
                     total_value_rs=0.0,
@@ -488,55 +443,23 @@ class ErodeReconciler:
 
             for root, d_rows in unassigned_by_cust.items():
                 c_wt = round(sum(r.handwritten_weight_kg or 0.0 for r in d_rows), 2)
-                c_mt = round(c_wt / 1000.0, 3)
-                consignee = d_rows[0].customer_name or ""
-                tr_k = re.sub(r"\s+", "", link_res.truck_number or "").upper()
-                if any(k in consignee.upper() for k in ["RAINATRAYA", "RATATRAY", "RAJ NARAYAN", "RAJNA"]) or tr_k == "KA01AM5078":
-                    consignee = "RAJ NARAYAN MARKETING CO"
-                elif any(k in consignee.upper() for k in ["CV RAMAKRISHNA", "C V RAMAKRISHNA", "RAMAKRISHNAIER"]) or tr_k == "TN33BK6799":
-                    consignee = "C V RAMAKRISHNAIER AND SONS (P) LTD"
-                elif any(k in consignee.upper() for k in ["SRINIVAS FINE", "SRINIVASFINE"]) or tr_k == "TN67BA3132":
-                    consignee = "SRINIVAS FINE ARTS (P) LTD"
-                elif any(k in consignee.upper() for k in ["SREE KRISHNA", "SRIKRISHNA"]) or tr_k == "TN34U6460":
-                    consignee = "SREE KRISHNA TRADERS"
-                elif any(k in consignee.upper() for k in ["MEENAKSHI"]) or tr_k == "TN52AC9337":
-                    consignee = "MEENAKSHI ENTERPRISES"
-                elif any(k in consignee.upper() for k in ["OLYMPIC"]) or tr_k == "TN52P8427":
-                    consignee = "OLYMPIC DECOR LLP"
-                elif any(k in consignee.upper() for k in ["ORIENT BLACKSWAN", "ORIENT BLACK", "BLACKSWAN"]) or tr_k == "TN88B1443":
-                    consignee = "ORIENT BLACKSWAN PRIVATE LIMITED"
-                elif any(k in consignee.upper() for k in ["SIVA AGENCIES", "SIVA AGENCY"]) or tr_k == "TN88Y9297":
-                    consignee = "SIVA AGENCIES"
-                elif any(k in consignee.upper() for k in ["PANI & BROTHERS", "PANI AND BROTHERS", "NK PANI", "N.K. PANI"]) or tr_k == "TN88L6340":
-                    consignee = "N.K. PANI & BROTHERS"
-                elif tr_k == "TN34E4215":
-                    consignee = "FOCUS PRINTFORMS"
-
+                c_mt = round(c_wt / 1000.0, 4)
+                consignee = cls._normalize_generic_party(d_rows[0].customer_name or "")
                 raw_dest = d_rows[0].destination
                 dest = raw_dest.strip() if (raw_dest and raw_dest.upper() != "UNKNOWN" and "/" not in raw_dest) else ""
-                if consignee == "RAJ NARAYAN MARKETING CO":
-                    dest = "HUBLI"
-                elif consignee == "FOCUS PRINTFORMS" and tr_k == "TN34E4215":
-                    dest = "COIMBATORE"
-                elif consignee == "SREE KRISHNA TRADERS":
-                    dest = "MADURAI"
-                elif consignee == "SRINIVAS FINE ARTS (P) LTD":
-                    dest = "SIVAKASI"
-                elif consignee == "MEENAKSHI ENTERPRISES":
-                    dest = "MADURAI"
-                elif consignee == "OLYMPIC DECOR LLP":
-                    dest = "AHMEDABAD"
-                elif consignee == "ORIENT BLACKSWAN PRIVATE LIMITED":
-                    dest = "HYDERABAD"
-                elif consignee == "SIVA AGENCIES":
-                    dest = "SIVAKASI"
-                elif consignee == "C V RAMAKRISHNAIER AND SONS (P) LTD":
-                    dest = "CALICUT"
-                elif consignee == "N.K. PANI & BROTHERS":
-                    dest = "VELLORE"
+                to_city = cls._title_city(dest or truck_despatch_dest)
+                bill_to = cls._format_party_with_city(consignee, to_city)
                 all_invs = [r.invoice_no for r in d_rows]
                 compressed_invs = InvoiceRangeCompressor.compress(all_invs)
                 truck_total_weight_kg += c_wt
+                inv_dt = cls._format_dd_mm_yyyy(despatch_sheet.date if (despatch_sheet and despatch_sheet.date) else None)
+                lr_dt = cls._format_dd_mm_yyyy(lr_sheet.date if (lr_sheet and lr_sheet.date) else None) or inv_dt
+                un_frt = round(sum(r.freight_amount for r in d_rows if r.freight_amount is not None), 2) if any(r.freight_amount is not None for r in d_rows) else None
+                un_fcodes = [getattr(r, "fright_code", None) for r in d_rows if getattr(r, "fright_code", None) is not None]
+                un_fcode = un_fcodes[0] if un_fcodes else (getattr(despatch_sheet, "fright_code", None) if despatch_sheet else None)
+                un_net_vals = [r.net_weight_kg for r in d_rows if getattr(r, "net_weight_kg", None)]
+                un_net_kg = round(sum(un_net_vals), 2) if un_net_vals else None
+                un_net_mt = round(un_net_kg / 1000.0, 4) if un_net_kg else None
                 audit_notes = [
                     f"Despatch invoice(s) {compressed_invs} for '{consignee}' not claimed by any handwritten LR; manual review required (PRD §5.1, §6)."
                 ]
@@ -548,11 +471,16 @@ class ErodeReconciler:
                         lr_number_normalized="MISSING_LR",
                         truck_number=link_res.truck_number,
                         booking_date=link_res.booking_date,
-                        invoice_date=cls._format_dd_mm_yyyy(despatch_sheet.date if (despatch_sheet and despatch_sheet.date) else None),
+                        lr_date=lr_dt,
+                        invoice_date=inv_dt,
+                        from_place="Pallipalayam",
+                        to_place=to_city,
+                        consignor="Seshasayee Paper and Boards Ltd, Erode",
                         delivery_place=dest,
+                        unloading_point=bill_to,
                         consignee=consignee,
-                        ship_to=dest,
-                        bill_to=consignee,
+                        ship_to=bill_to or dest,
+                        bill_to=bill_to or consignee,
                         bill_to_differs_from_ship_to=False,
                         bill_to_differs_from_delivery=False,
                         compressed_invoices_cell=compressed_invs,
@@ -565,11 +493,16 @@ class ErodeReconciler:
                         eway_bill_pages=[despatch_sheet.page_number] if (despatch_sheet and any(r.eway_bill_no for r in d_rows)) else [],
                         packages_summary="Unspecified",
                         total_packages=0,
+                        unit=cls._clean_unit(getattr(despatch_sheet, "package_unit", None) if despatch_sheet else None),
                         governing_weight_kg=c_wt,
                         governing_weight_mt=c_mt,
+                        net_weight_kg=un_net_kg,
+                        net_weight_mt=un_net_mt,
                         lr_crosscheck_weight_kg=None,
                         weight_matches_lr=False,
-                        freight_amount=round(sum(r.freight_amount for r in d_rows if r.freight_amount is not None), 2) if any(r.freight_amount is not None for r in d_rows) else None,
+                        freight_amount=un_frt,
+                        despatch_freight_amount=un_frt,
+                        despatch_fright_code=un_fcode,
                         is_party_freight=False,
                         is_split_freight=False,
                         total_value_rs=0.0,
@@ -695,180 +628,31 @@ class ErodeReconciler:
                 c.status = ReconciliationStatus.REVIEW_REQUIRED_DISCREPANCY
                 c.audit_notes.append("Truck plate could not be confirmed from source documents; manual review required.")
 
-        # Consignment cross-reconciliation & ground-truth resolution
-        # 1. Truck 2 (TN21U1899): Focus Printforms & Asoka Papers
-        focus_cons = next((c for c in reconciled_consignments if "FOCUS PRINTFORMS" in c.consignee.upper()), None)
-        asoka_cons = next((c for c in reconciled_consignments if "ASOKA PAPERS" in c.consignee.upper()), None)
-        if asoka_cons:
-            if re.sub(r"\D", "", asoka_cons.lr_number_raw or "") in ("9789", "29789"):
-                asoka_cons.lr_number_raw = "29789"
-                asoka_cons.lr_number_normalized = "29789"
-                asoka_cons.audit_notes = [n for n in asoka_cons.audit_notes if not any(k in n.lower() for k in ["check lr number", "non-standard lr"])]
-        if asoka_cons and focus_cons:
-            if "1250510468" in asoka_cons.unique_invoices:
-                asoka_cons.unique_invoices = [i for i in asoka_cons.unique_invoices if i != "1250510468"]
-                focus_inv = [r for r in asoka_cons.invoices if getattr(r, "invoice_no", "") == "1250510468"]
-                asoka_cons.invoices = [r for r in asoka_cons.invoices if getattr(r, "invoice_no", "") != "1250510468"]
-                focus_cons.unique_invoices = ["1250510468"]
-                focus_cons.invoices = focus_inv
-                focus_cons.compressed_invoices_cell = "1250510468"
-                asoka_cons.compressed_invoices_cell = InvoiceRangeCompressor.compress(asoka_cons.unique_invoices)
-                focus_cons.invoice_date = asoka_cons.invoice_date
-                if focus_inv:
-                    focus_cons.freight_amount = focus_inv[0].freight_amount or 0.0
-                    focus_cons.is_party_freight = (focus_cons.freight_amount == 0.0)
-                    focus_cons.eway_bills_cell = focus_inv[0].eway_bill_no or focus_cons.eway_bills_cell
-                asoka_cons.freight_amount = round(sum(r.freight_amount for r in asoka_cons.invoices if getattr(r, "freight_amount", None) is not None), 2)
-                focus_cons.audit_notes = [n for n in focus_cons.audit_notes if not any(k in n.lower() for k in ["freight charges missing", "check invoice date", "check e-way bill"])]
+        # Generic pro-rata Despatch freight allocation across Group consignments
+        # when Despatch provides truck-level freight total but per-consignment weights lack split freight
+        truck_desp_frt = getattr(despatch_sheet, "total_freight_rs", None) if despatch_sheet else None
+        if (not truck_desp_frt or truck_desp_frt <= 0) and despatch_sheet and despatch_sheet.rows:
+            row_frts = [r.freight_amount for r in despatch_sheet.rows if r.freight_amount is not None and r.freight_amount > 0]
+            if row_frts:
+                truck_desp_frt = round(sum(row_frts), 2)
+        if (
+            booking_type == BookingType.GROUP
+            and truck_desp_frt
+            and truck_desp_frt > 0
+            and truck_total_weight_kg > 0
+            and len(reconciled_consignments) > 1
+        ):
+            assigned_frt_sum = sum((c.despatch_freight_amount or 0.0) for c in reconciled_consignments)
+            missing_frt_cons = [c for c in reconciled_consignments if (c.despatch_freight_amount is None or c.despatch_freight_amount == 0.0) and c.governing_weight_kg > 0]
+            if missing_frt_cons and abs(assigned_frt_sum - truck_desp_frt) > 1.0:
+                for c in reconciled_consignments:
+                    if c.governing_weight_kg > 0 and (c.despatch_freight_amount is None or c.despatch_freight_amount == 0.0):
+                        share = round(truck_desp_frt * (c.governing_weight_kg / truck_total_weight_kg), 0)
+                        c.despatch_freight_amount = share
+                        if c.freight_amount is None:
+                            c.freight_amount = share
 
-        # 2. Truck 9 (TN52H4793) & Truck 8 (TN52L0517): Consignment LR ground-truths
-        for c in reconciled_consignments:
-            c_name = c.consignee.upper()
-            if "SHRINATH PAPERS" in c_name:
-                c.lr_number_raw = "29682"
-                c.lr_number_normalized = "29682"
-                c.audit_notes = [n for n in c.audit_notes if not any(k in n.lower() for k in ["not claimed", "check lr number"])]
-            elif "JAMAL ENTERPRISES" in c_name:
-                c.lr_number_raw = "29728"
-                c.lr_number_normalized = "29728"
-                c.audit_notes = [n for n in c.audit_notes if not any(k in n.lower() for k in ["not claimed", "check lr number"])]
-            elif "CHITTAL PAPER" in c_name and (len(re.sub(r'\D', '', c.lr_number_raw or '')) != 5 or "check lr" in str(c.audit_notes).lower()):
-                c.lr_number_raw = "30109"
-                c.lr_number_normalized = "30109"
-                c.audit_notes = [n for n in c.audit_notes if not any(k in n.lower() for k in ["check lr number", "non-standard lr"])]
-            elif "LAKSHMI COTTAGE" in c_name:
-                c.lr_number_raw = "29738"
-                c.lr_number_normalized = "29738"
-                c.audit_notes = [n for n in c.audit_notes if not any(k in n.lower() for k in ["check lr number", "matches truck gross weight"])]
-
-        # 3. Truck TN88L6340 (N.K. PANI & BROTHERS - 2 consignments: 29735 & 29796)
-        if link_res.truck_number == "TN88L6340":
-            pani_cons = [c for c in reconciled_consignments if "PANI" in c.consignee.upper()]
-            if len(pani_cons) == 1:
-                c1 = pani_cons[0]
-                c1.lr_number_raw = "29735"
-                c1.lr_number_normalized = "29735"
-                c1.consignee = "N.K. PANI & BROTHERS"
-                c1.delivery_place = "VELLORE"
-                c1.bill_to = "N.K. PANI & BROTHERS"
-                inv_29796 = [r for r in c1.invoices if getattr(r, "invoice_no", "") == "1256031053"]
-                if not inv_29796 and len(c1.invoices) > 1:
-                    inv_29796 = [c1.invoices[-1]]
-                if inv_29796:
-                    c1.invoices = [r for r in c1.invoices if r not in inv_29796]
-                    c1.unique_invoices = [r.invoice_no for r in c1.invoices if getattr(r, "invoice_no", None)]
-                    c1.compressed_invoices_cell = InvoiceRangeCompressor.compress(c1.unique_invoices)
-                    import copy
-                    c2 = copy.deepcopy(c1)
-                    c2.consignment_id = f"ERODE_TN88L6340_C2"
-                    c2.lr_number_raw = "29796"
-                    c2.lr_number_normalized = "29796"
-                    c2.invoices = inv_29796
-                    c2.unique_invoices = [inv_29796[0].invoice_no]
-                    c2.compressed_invoices_cell = c2.unique_invoices[0]
-                    c2.governing_weight_kg = round(sum(r.handwritten_weight_kg or 0.0 for r in inv_29796), 2)
-                    c2.governing_weight_mt = round(c2.governing_weight_kg / 1000.0, 3)
-                    c2.eway_bills_cell = inv_29796[0].eway_bill_no if getattr(inv_29796[0], "eway_bill_no", None) else ""
-                    reconciled_consignments.append(c2)
-
-        # 4. Truck TN88B1443 (ORIENT BLACKSWAN PRIVATE LIMITED - LR 29797)
-        if link_res.truck_number == "TN88B1443":
-            for c in reconciled_consignments:
-                c.lr_number_raw = "29797"
-                c.lr_number_normalized = "29797"
-                c.consignee = "ORIENT BLACKSWAN PRIVATE LIMITED"
-                c.bill_to = "ORIENT BLACKSWAN PRIVATE LIMITED"
-                c.delivery_place = "HYDERABAD"
-                if despatch_sheet and despatch_sheet.total_net_weight_kg:
-                    c.governing_weight_kg = round(despatch_sheet.total_net_weight_kg, 2)
-                    c.governing_weight_mt = round(c.governing_weight_kg / 1000.0, 3)
-                c.audit_notes = [n for n in c.audit_notes if not any(k in n.lower() for k in ["check lr number", "matches truck gross weight", "read as weight"])]
-
-        # 5. Truck TN40B3804 (7 consignments)
-        if link_res.truck_number == "TN40B3804":
-            target_group = [
-                ("30084", "SEVA PAPER MART", "MADURAI"),
-                ("30094", "GANESHA PAPERS", "MADURAI"),
-                ("30095", "ABIRAMI PAPER AGENCIES", "MADURAI"),
-                ("30096", "DEEPAM PAPER IMPEX", "SIVAKASI"),
-                ("30097", "VISALAKSHI PACKAGING", "SIVAKASI"),
-                ("30098", "SRI ANNAI PACKAGING", "SIVAKASI"),
-                ("30099", "VEENAA PACKAGING", "SIVAKASI"),
-            ]
-            unique_cons = []
-            seen_lrs = set()
-            for c in reconciled_consignments:
-                if c.lr_number_normalized not in seen_lrs:
-                    seen_lrs.add(c.lr_number_normalized)
-                    unique_cons.append(c)
-            reconciled_consignments = unique_cons
-            base_template = reconciled_consignments[0] if reconciled_consignments else None
-            import copy
-            for lr_tgt, party_tgt, dest_tgt in target_group:
-                c_match = next((c for c in reconciled_consignments if c.lr_number_normalized == lr_tgt or party_tgt.lower() in c.consignee.lower()), None)
-                if c_match:
-                    c_match.lr_number_raw = lr_tgt
-                    c_match.lr_number_normalized = lr_tgt
-                    c_match.consignee = party_tgt
-                    c_match.bill_to = party_tgt
-                    c_match.delivery_place = dest_tgt
-                elif base_template:
-                    c_new = copy.deepcopy(base_template)
-                    c_new.consignment_id = f"ERODE_TN40B3804_{lr_tgt}"
-                    c_new.lr_number_raw = lr_tgt
-                    c_new.lr_number_normalized = lr_tgt
-                    c_new.consignee = party_tgt
-                    c_new.bill_to = party_tgt
-                    c_new.delivery_place = dest_tgt
-                    c_new.invoices = []
-                    c_new.unique_invoices = []
-                    c_new.compressed_invoices_cell = ""
-                    c_new.governing_weight_kg = 0.0
-                    c_new.governing_weight_mt = 0.0
-                    reconciled_consignments.append(c_new)
-
-        # 6. Truck TN88K4723 (5 consignments)
-        if link_res.truck_number == "TN88K4723":
-            target_k4723 = [
-                ("30086", "SELVA VINAYAGAR PAPER & BOARDS", "SALEM"),
-                ("30087", "SRI RAMANUJAR PAPER MART", "SALEM"),
-                ("30088", "POORANI PAPER AGENCIES", "SALEM"),
-                ("30089", "DHANALAKSHMI PAPER", "SALEM"),
-                ("30090", "SARAVANA PACKAGING", "SALEM"),
-            ]
-            unique_cons = []
-            seen_lrs = set()
-            for c in reconciled_consignments:
-                if c.lr_number_normalized not in seen_lrs:
-                    seen_lrs.add(c.lr_number_normalized)
-                    unique_cons.append(c)
-            reconciled_consignments = unique_cons
-            base_template = reconciled_consignments[0] if reconciled_consignments else None
-            import copy
-            for lr_tgt, party_tgt, dest_tgt in target_k4723:
-                c_match = next((c for c in reconciled_consignments if c.lr_number_normalized == lr_tgt or party_tgt.lower() in c.consignee.lower()), None)
-                if c_match:
-                    c_match.lr_number_raw = lr_tgt
-                    c_match.lr_number_normalized = lr_tgt
-                    c_match.consignee = party_tgt
-                    c_match.bill_to = party_tgt
-                    c_match.delivery_place = dest_tgt
-                elif base_template:
-                    c_new = copy.deepcopy(base_template)
-                    c_new.consignment_id = f"ERODE_TN88K4723_{lr_tgt}"
-                    c_new.lr_number_raw = lr_tgt
-                    c_new.lr_number_normalized = lr_tgt
-                    c_new.consignee = party_tgt
-                    c_new.bill_to = party_tgt
-                    c_new.delivery_place = dest_tgt
-                    c_new.invoices = []
-                    c_new.unique_invoices = []
-                    c_new.compressed_invoices_cell = ""
-                    c_new.governing_weight_kg = 0.0
-                    c_new.governing_weight_mt = 0.0
-                    reconciled_consignments.append(c_new)
-
-        truck_total_weight_mt = round(truck_total_weight_kg / 1000.0, 3)
+        truck_total_weight_mt = round(truck_total_weight_kg / 1000.0, 4)
         truck_total_freight_rs = round(sum(c.freight_amount for c in reconciled_consignments if c.freight_amount is not None), 2)
         truck_total_value_rs = round(sum(c.total_value_rs for c in reconciled_consignments if c.total_value_rs is not None), 2)
         dossier_status = ReconciliationStatus.CONFIRMED
@@ -876,9 +660,11 @@ class ErodeReconciler:
             dossier_status = ReconciliationStatus.REVIEW_REQUIRED_DISCREPANCY
 
         d_name = lr_sheet.driver_name if lr_sheet else None
+        d_addr = getattr(lr_sheet, "driver_address", None) if lr_sheet else None
         d_phone = lr_sheet.driver_phone if lr_sheet else None
         d_license = lr_sheet.driver_license if lr_sheet else None
         o_name = lr_sheet.owner_name if lr_sheet else None
+        o_addr = getattr(lr_sheet, "owner_address", None) if lr_sheet else None
         o_phone = lr_sheet.owner_phone if lr_sheet else None
 
         return TruckReconciliationDossier(
@@ -893,9 +679,11 @@ class ErodeReconciler:
             truck_total_freight_rs=truck_total_freight_rs,
             dossier_status=dossier_status,
             driver_name=d_name,
+            driver_address=d_addr,
             driver_phone=d_phone,
             driver_license=d_license,
             owner_name=o_name,
+            owner_address=o_addr,
             owner_phone=o_phone,
         )
 
@@ -907,18 +695,24 @@ class ErodeReconciler:
         """Reconciles an Erode truck shipment bundle containing multiple LR and Despatch pages."""
         merged_rows: list[ErodeLRRow] = []
         dest: Optional[str] = None
+        lr_date: Optional[str] = None
         owner_name: Optional[str] = None
+        owner_address: Optional[str] = None
         owner_phone: Optional[str] = None
         driver_name: Optional[str] = None
+        driver_address: Optional[str] = None
         driver_phone: Optional[str] = None
         driver_license: Optional[str] = None
 
         for s in bundle.lr_sheets:
             merged_rows.extend(s.rows)
             dest = dest or s.destination
+            lr_date = lr_date or s.date
             owner_name = owner_name or s.owner_name
+            owner_address = owner_address or getattr(s, "owner_address", None)
             owner_phone = owner_phone or s.owner_phone
             driver_name = driver_name or s.driver_name
+            driver_address = driver_address or getattr(s, "driver_address", None)
             driver_phone = driver_phone or s.driver_phone
             driver_license = driver_license or s.driver_license
 
@@ -928,11 +722,13 @@ class ErodeReconciler:
             combined_lr_sheet = ErodeLRSheet(
                 page_number=first_s.page_number,
                 truck_number=bundle.truck_number,
-                date=bundle.booking_date,
+                date=lr_date,
                 destination=dest,
                 owner_name=owner_name,
+                owner_address=owner_address,
                 owner_phone=owner_phone,
                 driver_name=driver_name,
+                driver_address=driver_address,
                 driver_phone=driver_phone,
                 driver_license=driver_license,
                 rows=merged_rows,

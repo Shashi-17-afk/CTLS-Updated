@@ -237,6 +237,8 @@ class ErodeDespatchExtractor:
             package_unit=package_unit,
             total_gross_weight_kg=gross_wt,
             total_net_weight_kg=net_wt,
+            total_freight_rs=cls._extract_total_freight(text, rows),
+            fright_code=cls._extract_sheet_fright_code(rows),
             no_of_invoices=no_inv or len(rows),
             confidence=round(confidence, 4),
         )
@@ -419,6 +421,12 @@ class ErodeDespatchExtractor:
         if len(splits) > 1:
             name = splits[0].strip()
 
+        if re.sub(r"[^A-Z]+", "", name.upper()) in (
+            "GROSSWT", "NETWT", "NOOFINV", "FRTAMT", "FRIGHT", "FREIGHT",
+            "GODOWN", "DESNAME", "CUSNAME", "SLNO", "INVNO", "EWAYBILLNO", "IRNNO", "TOTAL",
+        ):
+            name = "Customer"
+
         return name or "Customer", extracted_dest
 
     COMPOUND_CUSTOMER_PHRASES = [
@@ -501,6 +509,94 @@ class ErodeDespatchExtractor:
                 pass
         return None
 
+    @staticmethod
+    def _extract_total_freight(text: str, rows: list[ErodeDespatchRow]) -> Optional[float]:
+        """Extracts truck-level Despatch Frt Amt from rows or footer."""
+        frts = [r.freight_amount for r in rows if r.freight_amount is not None]
+        if frts and sum(frts) > 0:
+            return round(sum(frts), 2)
+        for line in text.splitlines():
+            low = line.lower()
+            if "frt" in low or "freight" in low:
+                nums = re.findall(r"\b(\d{3,6}(?:\.\d{1,2})?)\b", line)
+                if nums:
+                    try:
+                        val = float(nums[-1])
+                        if 50.0 <= val <= 500000.0:
+                            return val
+                    except ValueError:
+                        pass
+        return 0.0 if frts and all(f == 0.0 for f in frts) else None
+
+    @staticmethod
+    def _extract_sheet_fright_code(rows: list[ErodeDespatchRow]) -> Optional[str]:
+        """Returns the dominant Fright code ('0', '1', '2', '3') across Despatch rows."""
+        codes = [r.fright_code for r in rows if r.fright_code is not None]
+        if not codes:
+            return None
+        from collections import Counter
+        return Counter(codes).most_common(1)[0][0]
+
+    @classmethod
+    def _orient_ocr_lines_upright(cls, ocr_lines: list) -> tuple[list, float, float]:
+        """Normalizes sideways/inverted Despatch OCR bounding boxes into upright (ux, uy) coordinates."""
+        from types import SimpleNamespace
+
+        xs_all = [p[0] for it in ocr_lines for p in getattr(it, "box", [])]
+        ys_all = [p[1] for it in ocr_lines for p in getattr(it, "box", [])]
+        orig_w = max(max(xs_all, default=1754.0), 500.0)
+        orig_h = max(max(ys_all, default=1240.0), 500.0)
+
+        inv_hdr = eway_hdr = None
+        for it in ocr_lines:
+            t = re.sub(r"\s+", "", getattr(it, "text", "").lower())
+            box = getattr(it, "box", [])
+            if not box:
+                continue
+            xm = sum(p[0] for p in box) / 4.0
+            ym = sum(p[1] for p in box) / 4.0
+            if inv_hdr is None and ("invno" in t or "cusname" in t):
+                inv_hdr = (xm, ym)
+            if eway_hdr is None and ("ewaybill" in t or "irnno" in t or "frtamt" in t):
+                eway_hdr = (xm, ym)
+
+        mode = "0"
+        if inv_hdr and eway_hdr:
+            dx = abs(eway_hdr[0] - inv_hdr[0])
+            dy = abs(eway_hdr[1] - inv_hdr[1])
+            if dy > dx * 1.5 and dy > 150:
+                if eway_hdr[1] > inv_hdr[1]:
+                    mode = "90ccw"  # Header at right/top -> rotate 90 CCW
+                else:
+                    mode = "90cw"   # Header at left/bottom -> rotate 90 CW
+            elif dx > dy * 1.5 and eway_hdr[0] < inv_hdr[0]:
+                mode = "180"
+
+        if mode == "0":
+            return ocr_lines, orig_w, orig_h
+
+        oriented = []
+        for it in ocr_lines:
+            box = getattr(it, "box", [])
+            if not box:
+                continue
+            if mode == "90ccw":
+                new_box = [[p[1], orig_w - p[0]] for p in box]
+            elif mode == "90cw":
+                new_box = [[orig_h - p[1], p[0]] for p in box]
+            else:
+                new_box = [[orig_w - p[0], orig_h - p[1]] for p in box]
+            oriented.append(
+                SimpleNamespace(
+                    text=getattr(it, "text", ""),
+                    confidence=getattr(it, "confidence", None),
+                    box=new_box,
+                )
+            )
+        if mode in ("90ccw", "90cw"):
+            return oriented, orig_h, orig_w
+        return oriented, orig_w, orig_h
+
     @classmethod
     def _extract_rows_spatial(
         cls,
@@ -518,31 +614,51 @@ class ErodeDespatchExtractor:
         if not ocr_lines:
             return []
 
-        # Derive page dimensions from OCR boxes for DPI-independent scaling
-        page_w = max((p[0] for it in ocr_lines for p in getattr(it, "box", [])), default=1754.0)
-        page_h = max((p[1] for it in ocr_lines for p in getattr(it, "box", [])), default=1240.0)
-        if page_w < 500:
-            page_w = 1754.0
-        if page_h < 500:
-            page_h = 1240.0
+        ocr_lines, page_w, page_h = cls._orient_ocr_lines_upright(ocr_lines)
 
-        header_y = page_h * 0.15
-        footer_y = page_h * 0.85
+        header_y: Optional[float] = None
+        footer_y = page_h * 0.88
 
+        col_x: dict[str, float] = {}
         for item in ocr_lines:
             t = getattr(item, "text", "").lower()
+            t_compact = re.sub(r"\s+", "", t)
             box = getattr(item, "box", [])
             if not box:
                 continue
             y_mid = sum(p[1] for p in box) / 4.0
             x_mid = sum(p[0] for p in box) / 4.0
             norm_x = x_mid / page_w
-            if "inv no" in t or "cus name" in t:
-                header_y = max(header_y, y_mid)
+            if "invno" in t_compact or "slno" in t_compact:
+                # Anchor table top on the left-column Inv No / Sl No header so skewed right headers never push header_y into Row 1
+                header_y = min(header_y, y_mid) if header_y is not None else y_mid
+            elif ("cusname" in t_compact or "desname" in t_compact) and header_y is None:
+                header_y = y_mid
+            if "invno" in t_compact:
+                col_x["inv"] = norm_x
+            elif "cusname" in t_compact:
+                col_x["cust"] = norm_x
+            elif "desname" in t_compact:
+                col_x["dest"] = norm_x
+            elif "netwt" in t_compact:
+                col_x["net"] = norm_x
+            elif "grosswt" in t_compact:
+                col_x["gross"] = norm_x
+            elif t_compact in ("fright", "freight"):
+                col_x["fright_code"] = norm_x
+            elif "frtamt" in t_compact:
+                col_x["frt_amt"] = norm_x
+            elif "ewaybill" in t_compact:
+                col_x["eway"] = norm_x
+            elif "irn" in t_compact:
+                col_x["irn"] = norm_x
+
             if any(k in t for k in ["supervisor signature", "transporter signature", "transporter's signature"]):
                 footer_y = min(footer_y, y_mid)
-            elif any(k in t for k in ["total", "transporter", "supervisor", "godown"]) and norm_x < 0.20 and y_mid > (page_h * 0.5):
+            elif any(k in t for k in ["total", "transporter", "supervisor", "godown"]) and norm_x < 0.25 and y_mid > (page_h * 0.5):
                 footer_y = min(footer_y, y_mid)
+
+        effective_header_y = header_y if header_y is not None else (page_h * 0.10)
 
         table_items = []
         for item in ocr_lines:
@@ -550,24 +666,29 @@ class ErodeDespatchExtractor:
             if not box:
                 continue
             y_mid = sum(p[1] for p in box) / 4.0
-            if (header_y + 10.0) < y_mid < (footer_y + 15.0):
+            if (effective_header_y - 4.0) < y_mid < (footer_y + 15.0):
                 table_items.append((y_mid, item))
 
         table_items.sort(key=lambda x: x[0])
 
-        # 1. Extract invoice anchors
+        # 1. Extract invoice anchors across the table body (do not drop Row 1 if slightly above/tilted near header_y)
         inv_anchors = []
-        for _, it in table_items:
+        for it in ocr_lines:
             box = getattr(it, "box", [])
             if not box:
                 continue
             x_mid = sum(p[0] for p in box) / 4.0
             y_mid = sum(p[1] for p in box) / 4.0
             norm_x = x_mid / page_w
-            if norm_x < 0.22:
+            if norm_x < 0.24 and (page_h * 0.05) < y_mid < (footer_y + 15.0):
                 m = re.findall(r"(?:[0-9]{1,2})?(12\d{8})", getattr(it, "text", ""))
                 if m:
                     inv_anchors.append((y_mid, m[0]))
+                    if y_mid <= effective_header_y:
+                        # Ensure Row 1 items on tilted scans stay inside table_items
+                        if not any(existing_it is it for _, existing_it in table_items):
+                            table_items.append((y_mid, it))
+        table_items.sort(key=lambda x: x[0])
 
         inv_anchors.sort(key=lambda x: x[0])
         u_invs = []
@@ -586,7 +707,19 @@ class ErodeDespatchExtractor:
                 bottom = (y_curr + y_next) / 2.0
                 row_bands.append((top, bottom, u_invs[i][1]))
 
-            # Pre-sort eway bills vertically (x >= 0.78 * page_w)
+            # Dynamic column bounds from detected headers with safe normalized fallbacks
+            x_inv_max = col_x.get("cust", 0.18) - 0.02
+            if x_inv_max < 0.14:
+                x_inv_max = 0.18
+            x_dest_start = col_x.get("dest", 0.44) - 0.03
+            x_net_start = col_x.get("net", x_dest_start + 0.05) - 0.02
+            x_gross_start = col_x.get("gross", 0.55) - 0.02
+            x_fcode_start = col_x.get("fright_code", 0.62) - 0.03
+            x_frt_start = col_x.get("frt_amt", 0.69) - 0.03
+            x_eway_start = col_x.get("eway", 0.78) - 0.03
+            x_irn_start = col_x.get("irn", 0.90) - 0.03
+
+            # Pre-sort eway bills vertically
             eway_items = []
             for _, it in table_items:
                 box = getattr(it, "box", [])
@@ -594,13 +727,15 @@ class ErodeDespatchExtractor:
                     continue
                 x_mid = sum(p[0] for p in box) / 4.0
                 y_mid = sum(p[1] for p in box) / 4.0
-                if (x_mid / page_w) >= 0.78:
+                nx = x_mid / page_w
+                if x_eway_start <= nx < x_irn_start:
                     m = re.findall(r"(?:1)?(5\d{11})\b", getattr(it, "text", ""))
                     if m:
                         eway_items.append((y_mid, m[0]))
             eway_items.sort(key=lambda x: x[0])
 
-            # Pre-sort freight items vertically (0.68 <= x/page_w < 0.82)
+            # Pre-sort Fright code (0, 1, 2, 3) and Frt Amt items vertically
+            fcode_items_list = []
             freight_items_list = []
             for _, it in table_items:
                 box = getattr(it, "box", [])
@@ -608,13 +743,20 @@ class ErodeDespatchExtractor:
                     continue
                 x_mid = sum(p[0] for p in box) / 4.0
                 y_mid = sum(p[1] for p in box) / 4.0
-                if 0.68 <= (x_mid / page_w) < 0.82:
-                    m = re.findall(r"\b(\d{1,6}(?:\.\d+)?)\b", getattr(it, "text", ""))
+                nx = x_mid / page_w
+                txt = getattr(it, "text", "").strip()
+                if x_fcode_start <= nx < x_frt_start:
+                    m_c = re.fullmatch(r"([0-3])", txt)
+                    if m_c:
+                        fcode_items_list.append((y_mid, m_c.group(1)))
+                if x_frt_start <= nx < x_eway_start:
+                    m = re.findall(r"\b(\d{1,6}(?:\.\d+)?)\b", txt)
                     if m:
                         try:
                             freight_items_list.append((y_mid, float(m[-1])))
                         except ValueError:
                             pass
+            fcode_items_list.sort(key=lambda x: x[0])
             freight_items_list.sort(key=lambda x: x[0])
 
             despatch_rows: list[ErodeDespatchRow] = []
@@ -633,10 +775,10 @@ class ErodeDespatchExtractor:
 
                 row_items = [it for it in row_items if not any(ex in getattr(it, "text", "").upper() for ex in cls.EXCLUDE_KEYWORDS)]
 
-                cust_items = [it for it in row_items if 0.15 <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < 0.44]
-                net_wt_items = [it for it in row_items if 0.44 <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < 0.55]
-                gross_wt_items = [it for it in row_items if 0.55 <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < 0.68]
-                frt_band_items = [it for it in row_items if 0.68 <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < 0.82]
+                cust_items = [it for it in row_items if x_inv_max <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < x_dest_start]
+                net_wt_items = [it for it in row_items if x_dest_start <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < x_gross_start]
+                gross_wt_items = [it for it in row_items if x_gross_start <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < x_fcode_start]
+                frt_band_items = [it for it in row_items if x_frt_start <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < x_eway_start]
 
                 # Parse Customer Name
                 if cust_items:
@@ -710,6 +852,15 @@ class ErodeDespatchExtractor:
                     if candidates:
                         eway_val = candidates[0]
 
+                # Parse Fright code ('0', '1', '2', '3')
+                fright_code_val = None
+                if len(fcode_items_list) == len(row_bands):
+                    fright_code_val = fcode_items_list[idx][1]
+                else:
+                    fc_cands = [fc for y, fc in fcode_items_list if (top - 15.0) <= y < (bottom + 15.0)]
+                    if fc_cands:
+                        fright_code_val = fc_cands[0]
+
                 despatch_rows.append(
                     ErodeDespatchRow(
                         sl_no=len(despatch_rows) + 1,
@@ -720,6 +871,7 @@ class ErodeDespatchExtractor:
                         net_weight_kg=row_net_wt,
                         gross_weight_kg=row_gross_wt or row_weight,
                         freight_amount=row_freight,
+                        fright_code=fright_code_val,
                         is_genuine_zero_freight=is_gen_zero,
                         eway_bill_no=eway_val,
                         confidence=0.98,
@@ -1205,12 +1357,17 @@ class ErodeDespatchExtractor:
             if m_no_inv:
                 no_inv = int(m_no_inv.group(1))
 
-        # 4. Package unit preservation: distinguish reels vs bundles
-        if gross_wt and bundles and bundles > 0:
+        # 4. Package unit preservation: distinguish Reels, Bundles, Copier boxes, Boxes
+        txt_low = text.lower()
+        if "copier" in txt_low and "box" in txt_low:
+            package_unit = "Copier boxes"
+        elif gross_wt and bundles and bundles > 0:
             avg_pkg_wt = gross_wt / bundles
-            if avg_pkg_wt > 200.0 or "reel" in text.lower():
-                package_unit = "reels"
+            if avg_pkg_wt > 200.0 or "reel" in txt_low:
+                package_unit = "Reels"
             else:
-                package_unit = "bundles"
+                package_unit = "Bundles"
+        else:
+            package_unit = "Bundles"
 
         return bundles, gross_wt, net_wt, no_inv, package_unit

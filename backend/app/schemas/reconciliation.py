@@ -25,9 +25,14 @@ class ConsignmentReconciliation(BaseModel):
     lr_number_normalized: str = Field(description="Normalized LR number without leading zeros")
     truck_number: str = Field(description="Normalized vehicle registration plate")
     booking_date: str = Field(description="Booking date")
+    lr_date: Optional[str] = Field(default=None, description="Date on the LR sheet (dd-mm-yyyy)")
+    from_place: Optional[str] = Field(default=None, description="Origin / Loading place (e.g. Pallipalayam, Tirunelveli)")
+    to_place: Optional[str] = Field(default=None, description="Trip destination city (e.g. Chennai, Madurai)")
+    consignor: Optional[str] = Field(default=None, description="Consignor / Shipper entity & branch")
 
     # Destination & Parties (PRD §4 & §5.4)
     delivery_place: str = Field(description="Delivery destination / unloading point")
+    unloading_point: Optional[str] = Field(default=None, description="Full unloading party + city/address")
     consignee: str = Field(description="Consignee / Party name")
     ship_to: str = Field(default="", description="Ship-To party name")
     bill_to: str = Field(description="Bill-To customer/dealer name")
@@ -72,6 +77,10 @@ class ConsignmentReconciliation(BaseModel):
         description="Aggregated package summary, e.g. '142 bales + 18 reels'"
     )
     total_packages: int = Field(ge=0, description="Total package count from invoices")
+    unit: Optional[str] = Field(
+        default=None,
+        description="Package unit (Reels, Bundles, Copier boxes, Boxes, Boxes + Bundles, Reels + Bundles)",
+    )
 
     # Weight (PRD §2 & §5.5)
     governing_weight_kg: float = Field(
@@ -80,7 +89,15 @@ class ConsignmentReconciliation(BaseModel):
     )
     governing_weight_mt: float = Field(
         ge=0.0,
-        description="Governing weight in Metric Tonnes (kg / 1000.0 rounded to 3 decimals)",
+        description="Governing weight in Metric Tonnes (kg / 1000.0 rounded to 4 decimals)",
+    )
+    net_weight_kg: Optional[float] = Field(
+        default=None,
+        description="Net weight in kg (Tirunelveli / Despatch net weight)",
+    )
+    net_weight_mt: Optional[float] = Field(
+        default=None,
+        description="Net weight in MT (kg / 1000.0 rounded to 4 decimals)",
     )
     lr_crosscheck_weight_kg: Optional[float] = Field(
         default=None,
@@ -96,6 +113,18 @@ class ConsignmentReconciliation(BaseModel):
         default=None,
         ge=0.0,
         description="Freight charge (0.0 = Party Freight / dealer pays, >0 = Shipper Freight, None = missing)",
+    )
+    lr_freight_amount: Optional[float] = Field(
+        default=None,
+        description="Freight amount written on handwritten LR sheet",
+    )
+    despatch_freight_amount: Optional[float] = Field(
+        default=None,
+        description="Freight amount from Despatch sheet (Frt Amt / pro-rated by weight)",
+    )
+    despatch_fright_code: Optional[str] = Field(
+        default=None,
+        description="Fright code on Erode Despatch sheet (e.g. '0', '1', '2', '3')",
     )
     is_party_freight: bool = Field(
         default=True,
@@ -180,10 +209,14 @@ class TruckReconciliationDossier(BaseModel):
 
     # Optional driver & transporter details from physical trip sheets
     driver_name: Optional[str] = Field(default=None, description="Driver name from trip sheet")
+    driver_address: Optional[str] = Field(default=None, description="Driver address from trip sheet")
     driver_phone: Optional[str] = Field(default=None, description="Driver phone from trip sheet")
     driver_license: Optional[str] = Field(default=None, description="Driver DL number from trip sheet")
     owner_name: Optional[str] = Field(default=None, description="Owner / Transporter name from trip sheet")
+    owner_address: Optional[str] = Field(default=None, description="Owner address from trip sheet")
     owner_phone: Optional[str] = Field(default=None, description="Owner phone from trip sheet")
+    agreement_no: Optional[str] = Field(default=None, description="Agreement number (Tirunelveli / batch filename)")
+    pdf_file: Optional[str] = Field(default=None, description="Short source PDF file label (e.g. 'Ag. 944')")
 
 
 class TirunelveliReconciliationResponse(BaseModel):

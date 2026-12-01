@@ -72,9 +72,9 @@ def test_kunnamkulam_direct_booking_reconciliation():
     assert c["compressed_invoices_cell"] == "2250601397-400"
     assert len(c["unique_invoices"]) == 4
 
-    # Weight: 17450.60 kg -> 17.451 MT
+    # Weight: 17450.60 kg -> 17.4506 MT (4-decimal client precision)
     assert c["governing_weight_kg"] == 17450.60
-    assert c["governing_weight_mt"] == 17.451
+    assert c["governing_weight_mt"] == 17.4506
     assert c["lr_crosscheck_weight_kg"] == 17450.60
     assert c["weight_matches_lr"] is True
 
@@ -110,8 +110,8 @@ def test_trichy_group_booking_reconciliation():
     assert dossier["truck_number"] == "TN30BD2189"
     assert dossier["booking_date"] == "20/06/2025"
 
-    # Truck totals
-    assert dossier["truck_total_weight_mt"] == 16.130  # 1.957 + 4.092 + 10.081
+    # Truck totals (1956.90 + 4091.70 + 10081.00 = 16129.60 kg -> 16.1296 MT)
+    assert dossier["truck_total_weight_mt"] == 16.1296
     assert dossier["truck_total_packages"] == 272      # 33 + 69 + 170
     assert dossier["truck_total_value_rs"] == 1302407.00
     assert dossier["truck_total_freight_rs"] == 22279.00  # 2642 + 5524 + 14113
@@ -125,7 +125,7 @@ def test_trichy_group_booking_reconciliation():
     c1 = dossier["reconciled_consignments"][0]
     assert c1["lr_number_raw"] == "019406"
     assert c1["governing_weight_kg"] == 1956.90
-    assert c1["governing_weight_mt"] == 1.957
+    assert c1["governing_weight_mt"] == 1.9569
     assert c1["lr_crosscheck_weight_kg"] == 1955.90
     assert c1["weight_matches_lr"] is False
     assert any("WEIGHT_DISCREPANCY" in note for note in c1["audit_notes"])
@@ -156,9 +156,9 @@ def test_duplicate_invoice_safety_in_reconciliation():
     assert c["physical_invoice_pages_count"] == 2
     assert c["duplicate_invoice_pages_detected"] is True
 
-    # Weight is calculated once (1777.70 kg -> 1.778 MT), NEVER doubled to 3.555 MT
+    # Weight is calculated once (1777.70 kg -> 1.7777 MT), NEVER doubled
     assert c["governing_weight_kg"] == 1777.70
-    assert c["governing_weight_mt"] == 1.778
+    assert c["governing_weight_mt"] == 1.7777
     assert c["total_value_rs"] == 135610.00  # Calculated once, not doubled
 
     assert any("DUPLICATE_PAGES_SAFE" in note for note in c["audit_notes"])

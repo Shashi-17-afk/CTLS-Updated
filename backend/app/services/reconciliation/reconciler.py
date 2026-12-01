@@ -78,7 +78,7 @@ class TirunelveliReconciliationEngine:
 
         # Compute truck-level aggregations
         truck_total_weight_mt = round(
-            sum(c.governing_weight_mt for c in reconciled_consignments), 3
+            sum(c.governing_weight_mt for c in reconciled_consignments), 4
         )
         truck_total_packages = sum(c.total_packages for c in reconciled_consignments)
         truck_total_value_rs = round(
@@ -136,6 +136,13 @@ class TirunelveliReconciliationEngine:
         else:
             dossier_status = ReconciliationStatus.CONFIRMED
 
+        # Extract Agreement No and PDF File label from original_filename
+        from pathlib import Path
+        orig_fn = hierarchy.original_filename or ""
+        m_ag = re.search(r"(?:^|[^A-Za-z0-9])Ag(?:reement)?[._\-\s]*(\d{2,5})(?![0-9])", orig_fn, re.I)
+        ag_no = m_ag.group(1) if m_ag else None
+        pdf_file_lbl = f"Ag. {ag_no}" if ag_no else (Path(orig_fn).stem if orig_fn else None)
+
         return TruckReconciliationDossier(
             truck_number=dossier.truck_number,
             booking_date=dossier.booking_date,
@@ -151,6 +158,8 @@ class TirunelveliReconciliationEngine:
             value_ties_security_copy=value_tie,
             dossier_status=dossier_status,
             dossier_review_flags=dossier_flags,
+            agreement_no=ag_no,
+            pdf_file=pdf_file_lbl,
         )
 
     @classmethod
@@ -190,16 +199,26 @@ class TirunelveliReconciliationEngine:
         lr_rec = consignment.lr_record
         if lr_rec and lr_rec.invoice_numbers_raw:
             from backend.app.services.grouping.range_expander import InvoiceRangeExpander
-            raw_refs = lr_rec.invoice_numbers_raw.value or lr_rec.invoice_numbers_raw.raw_value or ""
-            lr_refs = InvoiceRangeExpander.expand(raw_refs)
-            if unique_inv_numbers and set(lr_refs.expanded_numbers) != set(unique_inv_numbers):
-                audit_notes.append("invoice no. corrected")
-                if set(lr_refs.expanded_numbers) - set(unique_inv_numbers):
-                    audit_notes.append("check invoice matching: LR references differ from linked printed invoices")
+            raw_refs = lr_rec.invoice_numbers_raw.value or getattr(lr_rec.invoice_numbers_raw, "raw_text", None) or ""
+            if raw_refs:
+                lr_refs = InvoiceRangeExpander.expand(raw_refs)
+                if unique_inv_numbers and set(lr_refs.expanded_numbers) != set(unique_inv_numbers):
+                    audit_notes.append("invoice no. corrected")
+                    if set(lr_refs.expanded_numbers) - set(unique_inv_numbers):
+                        audit_notes.append("check invoice matching: LR references differ from linked printed invoices")
         if gov_gross_kg == 0.0 and lr_rec and lr_rec.weight_kg and lr_rec.weight_kg.value:
             gov_gross_kg = lr_rec.weight_kg.value
 
-        gov_gross_mt = round(gov_gross_kg / 1000.0, 3)
+        gov_gross_mt = round(gov_gross_kg / 1000.0, 4)
+
+        gov_net_kg = sum(
+            inv.net_weight_kg.value
+            for inv in canonical_invoices
+            if getattr(inv, "net_weight_kg", None) and inv.net_weight_kg.value
+        )
+        if gov_net_kg == 0.0 and len(dossier.consignments) == 1 and dossier.security_copy and dossier.security_copy.total_net_weight_kg:
+            gov_net_kg = dossier.security_copy.total_net_weight_kg.value or 0.0
+        gov_net_mt = round(gov_net_kg / 1000.0, 4) if gov_net_kg > 0 else None
 
         lr_weight_kg = lr_rec.weight_kg.value if (lr_rec and lr_rec.weight_kg) else None
         weight_matches_lr = True
@@ -240,23 +259,40 @@ class TirunelveliReconciliationEngine:
         # -------------------------------------------------------------
         # 4. Delivery Destination, Ship-To & Bill-To Discrepancy (PRD §5.4)
         # -------------------------------------------------------------
+        def _is_noisy_loc(val: str) -> bool:
+            s = (val or "").strip()
+            if not s or s.upper().startswith("UNKNOWN"):
+                return True
+            if re.match(r"^(?:copy|truck\s*number|number|n[o0]\d+|\d{3,6}|shipto:?|billto:?)$", s, re.I):
+                return True
+            if any(k in s.lower() for k in ("logistics", "soluhony", "owner's risk", "gste-", "invoiceirn")):
+                return True
+            return False
+
         raw_consignee = lr_rec.consignee.value if (lr_rec and lr_rec.consignee) else ""
-        raw_bill_to = canonical_invoices[0].bill_to_party.value if canonical_invoices else raw_consignee
-        raw_ship_to = (
-            canonical_invoices[0].ship_to_party.value
-            if (canonical_invoices and canonical_invoices[0].ship_to_party and canonical_invoices[0].ship_to_party.value)
-            else (raw_consignee or (lr_rec.delivery_place.value if lr_rec and lr_rec.delivery_place else ""))
+        if _is_noisy_loc(raw_consignee):
+            raw_consignee = ""
+        inv_bill_to = next(
+            (inv.bill_to_party.value for inv in canonical_invoices if inv.bill_to_party and not _is_noisy_loc(inv.bill_to_party.value)),
+            "",
         )
+        inv_ship_to = next(
+            (inv.ship_to_party.value for inv in canonical_invoices if inv.ship_to_party and not _is_noisy_loc(inv.ship_to_party.value)),
+            "",
+        )
+        raw_bill_to = inv_bill_to or inv_ship_to or raw_consignee
+        raw_ship_to = inv_ship_to or raw_bill_to or raw_consignee
+        lr_del_val = lr_rec.delivery_place.value if (lr_rec and lr_rec.delivery_place and lr_rec.delivery_place.value) else ""
         raw_del = (
-            lr_rec.delivery_place.value
-            if (lr_rec and lr_rec.delivery_place and lr_rec.delivery_place.value)
-            else raw_ship_to
+            lr_del_val
+            if (lr_del_val and not _is_noisy_loc(lr_del_val))
+            else (raw_ship_to or raw_bill_to)
         )
 
-        del_place = PartyNameNormalizer.normalize(raw_del)
-        consignee = PartyNameNormalizer.normalize(raw_consignee or raw_ship_to)
-        ship_to = PartyNameNormalizer.normalize(raw_ship_to)
-        bill_to = PartyNameNormalizer.normalize(raw_bill_to)
+        del_place = PartyNameNormalizer.normalize(raw_del) if raw_del else ""
+        consignee = PartyNameNormalizer.normalize(raw_consignee or raw_ship_to) if (raw_consignee or raw_ship_to) else ""
+        ship_to = PartyNameNormalizer.normalize(raw_ship_to) if raw_ship_to else ""
+        bill_to = PartyNameNormalizer.normalize(raw_bill_to) if raw_bill_to else ""
 
         # 4a. Bill-To vs Ship-To check (PRD §5.4: Supply Type Bill-To / Ship-To)
         bill_to_differs_ship_to = False
@@ -284,6 +320,16 @@ class TirunelveliReconciliationEngine:
         # 5. Packages & Values
         # -------------------------------------------------------------
         total_packs = sum(inv.package_count.value for inv in canonical_invoices)
+        if total_packs == 0 and dossier.security_copy:
+            sec_item_packs = sum(
+                it.packages
+                for it in (dossier.security_copy.line_items or [])
+                if it.invoice_number in unique_inv_numbers
+            )
+            if sec_item_packs > 0:
+                total_packs = sec_item_packs
+            elif len(dossier.consignments) == 1 and dossier.security_copy.total_packages and dossier.security_copy.total_packages.value > 0:
+                total_packs = dossier.security_copy.total_packages.value
         total_val = round(sum(inv.net_claim_rs.value for inv in canonical_invoices), 2)
 
         # Build packages summary string (e.g. "142 bales + 18 reels")
@@ -299,6 +345,22 @@ class TirunelveliReconciliationEngine:
             pkg_str = " + ".join(f"{cnt} {unit}" for unit, cnt in sorted(pkg_types.items()))
         else:
             pkg_str = f"{total_packs} packages"
+
+        # Normalized display Unit for unified spreadsheet ('Reels', 'Bundles', 'Boxes', 'Boxes + Bundles', etc.)
+        unit_keys = set(pkg_types.keys())
+        has_box = any("box" in u or "carton" in u for u in unit_keys)
+        has_reel = any("reel" in u for u in unit_keys)
+        has_bundle = any("bundle" in u or "bale" in u for u in unit_keys)
+        if has_box and has_bundle:
+            clean_unit = "Boxes + Bundles"
+        elif has_reel and has_bundle:
+            clean_unit = "Reels + Bundles"
+        elif has_box:
+            clean_unit = "Boxes"
+        elif has_reel:
+            clean_unit = "Reels"
+        else:
+            clean_unit = "Bundles"
 
         # -------------------------------------------------------------
         # 6. E-Way Bills Summary
@@ -343,6 +405,32 @@ class TirunelveliReconciliationEngine:
             if inv_no and ewb_no:
                 inv_to_ewb[str(inv_no).strip()] = str(ewb_no).strip()
 
+        raw_lr_dt = lr_rec.date.value if (lr_rec and getattr(lr_rec, "date", None) and lr_rec.date.value and lr_rec.date.value != "UNKNOWN_DATE") else dossier.booking_date
+        raw_inv_dt = canonical_invoices[0].invoice_date.value if (canonical_invoices and getattr(canonical_invoices[0], "invoice_date", None) and canonical_invoices[0].invoice_date.value and canonical_invoices[0].invoice_date.value != "UNKNOWN_DATE") else dossier.booking_date
+
+        to_city = ""
+        loc_src = ship_to if (ship_to and not _is_noisy_loc(ship_to)) else del_place
+        if loc_src and not _is_noisy_loc(loc_src):
+            m_city = re.search(
+                r"(NAVI\s+MUMBAI|BANGALORE|BENGALURU|CHENNAI|MADURAI|COIMBATORE|SALEM|TIRUNELVELI|ERODE|TRICHY|TIRUCHIRAPALLI|HYDERABAD|MUMBAI|KOLKATA|AHMEDABAD|PUNE|DELHI|KOCHI|COCHIN|CALICUT|SILIGURI|VELLORE|TIRUPUR|HOSUR|SIVAKASI|HUBLI|BELGAUM|MYSORE|MANGALORE|NAGERCOIL|TUTICORIN|KARUR)\b",
+                loc_src,
+                re.I,
+            )
+            if m_city:
+                to_city = " ".join(w.capitalize() for w in m_city.group(1).split())
+            else:
+                clean_loc = re.sub(
+                    r"\b(?:tamil\s*nadu|karna[it]aka|kerala|andhra\s*pradesh|telangana|maharashtra|gujarat|west\s*bengal|india|\d{6})\b",
+                    " ",
+                    loc_src,
+                    flags=re.I,
+                )
+                city_tokens = [w.strip(" ,.") for w in clean_loc.split() if w.strip(" ,.") and not any(ch.isdigit() for ch in w)]
+                if city_tokens:
+                    to_city = " ".join(w.capitalize() for w in city_tokens[-1:])
+
+        unloading_pt = ship_to if (ship_to and not ship_to.startswith("UNKNOWN")) else del_place
+
         return ConsignmentReconciliation(
             consignment_id=consignment.consignment_id,
             source_page=consignment.source_page,
@@ -350,7 +438,13 @@ class TirunelveliReconciliationEngine:
             lr_number_normalized=consignment.lr_number.normalized_value,
             truck_number=dossier.truck_number,
             booking_date=dossier.booking_date,
+            lr_date=raw_lr_dt,
+            invoice_date=raw_inv_dt,
+            from_place="Tirunelveli",
+            to_place=to_city,
+            consignor="Seshasayee Paper and Boards Ltd, Tirunelveli",
             delivery_place=del_place,
+            unloading_point=unloading_pt,
             consignee=consignee,
             ship_to=ship_to,
             bill_to=bill_to,
@@ -364,13 +458,17 @@ class TirunelveliReconciliationEngine:
             duplicate_invoice_pages_detected=has_duplicates,
             packages_summary=pkg_str,
             total_packages=total_packs,
+            unit=clean_unit,
             invoice_pages=sorted(set(inv_link.source_page for inv_link in consignment.invoices)),
             eway_bill_pages=sorted(set(ewb_link.source_page for ewb_link in consignment.eway_bills)),
             governing_weight_kg=gov_gross_kg,
             governing_weight_mt=gov_gross_mt,
+            net_weight_kg=gov_net_kg if gov_net_kg > 0 else None,
+            net_weight_mt=gov_net_mt,
             lr_crosscheck_weight_kg=lr_weight_kg,
             weight_matches_lr=weight_matches_lr,
             freight_amount=freight_sum,
+            despatch_freight_amount=freight_sum if freight_sum > 0 else None,
             is_party_freight=is_party_freight,
             is_split_freight=is_split_freight,
             total_value_rs=total_val,

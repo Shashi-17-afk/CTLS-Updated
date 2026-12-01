@@ -218,125 +218,52 @@ def normalize_and_validate_lr(
 
 
 # ---------------------------------------------------------------------------
-# Direct Booking Field Definitions (28 Columns)
+# Client Preferred Unified Booking Field Definitions
+# - Erode: 27 columns
+# - Tirunelveli: 30 columns (adds Net Weight (MT), Agreement No, PDF File before PDF Page)
 # ---------------------------------------------------------------------------
+UNIFIED_ERODE_COLUMNS = [
+    (1, "Booking", "Booking Type", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
+    (2, "Booking", "Truck No", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
+    (3, "Consignment", "LR No", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
+    (4, "Consignment", "LR Date", False, False, TMSFieldDataType.DATE, TMSFieldScope.CONSIGNMENT),
+    (5, "Booking", "From", True, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
+    (6, "Consignment", "To", True, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
+    (7, "Booking", "Consignor", True, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
+    (8, "Consignment", "Bill To / Party on LR", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
+    (9, "Consignment", "Unloading Points", True, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
+    (10, "Consignment", "Invoice Nos", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
+    (11, "Consignment", "Invoice Date", False, False, TMSFieldDataType.DATE, TMSFieldScope.CONSIGNMENT),
+    (12, "Consignment", "E-way Bill Nos", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
+    (13, "Consignment", "Bundles / Reels", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
+    (14, "Consignment", "Unit", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
+    (15, "Consignment", "Weight (MT)", True, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
+    (16, "Consignment", "Freight Amount", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
+    (17, "Consignment", "Despatch Frt Amt", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
+    (18, "Consignment", "Despatch Fright Code", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
+    (19, "Trip", "Owner Name", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
+    (20, "Trip", "Owner Address", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
+    (21, "Trip", "Owner Phone", False, False, TMSFieldDataType.PHONE, TMSFieldScope.TRIP),
+    (22, "Trip", "Driver Name", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
+    (23, "Trip", "Driver Address", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
+    (24, "Trip", "Driver Phone", False, False, TMSFieldDataType.PHONE, TMSFieldScope.TRIP),
+    (25, "Trip", "DL No", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
+    (26, "Audit", "Notes", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
+    (27, "Audit", "PDF Page", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
+]
+
+UNIFIED_TIRUNELVELI_COLUMNS = UNIFIED_ERODE_COLUMNS[:-1] + [
+    (27, "Consignment", "Net Weight (MT)", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
+    (28, "Audit", "Agreement No", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
+    (29, "Audit", "PDF File", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
+    (30, "Audit", "PDF Page", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
+]
+
 DIRECT_BOOKING_COLUMNS = [
-    (1, "Step 1: Shipper / Consignment", "Booking Branch", False, False, TMSFieldDataType.TEXT),
-    (2, "Step 1: Shipper / Consignment", "Bill From *", True, False, TMSFieldDataType.TEXT),
-    (3, "Step 1: Shipper / Consignment", "Shipper *", True, False, TMSFieldDataType.TEXT),
-    (4, "Step 1: Shipper / Consignment", "Bill To *", True, False, TMSFieldDataType.TEXT),
-    (5, "Step 1: Shipper / Consignment", "Vehicle Type *", True, False, TMSFieldDataType.TEXT),
-    (6, "Step 1: Shipper / Consignment", "Pickup Date *", True, False, TMSFieldDataType.DATE),
-    (7, "Step 1: Shipper / Consignment", "Weight (MT) *", True, False, TMSFieldDataType.NUMBER),
-    (8, "Step 1: Shipper / Consignment", "No Of Packages", False, False, TMSFieldDataType.NUMBER),
-    (9, "Step 1: Shipper / Consignment", "Cargo Type *", True, False, TMSFieldDataType.TEXT),
-    (10, "Step 2: Consigner / Consignee", "Consigner / Loading Points *", True, False, TMSFieldDataType.TEXT),
-    (11, "Step 2: Consigner / Consignee", "Consignee / Unloading Points *", True, False, TMSFieldDataType.TEXT),
-    (12, "Step 2: Consigner / Consignee", "E-Way Bill", False, False, TMSFieldDataType.TEXT),
-    (13, "Step 2: Consigner / Consignee", "E-Way Expiry", False, False, TMSFieldDataType.TEXT),
-    (14, "Step 2: Consigner / Consignee", "LR #", False, False, TMSFieldDataType.TEXT),
-    (15, "Step 2: Consigner / Consignee", "Invoice No", False, False, TMSFieldDataType.TEXT),
-    (16, "Step 2: Consigner / Consignee", "Invoice Value", False, False, TMSFieldDataType.NUMBER),
-    (17, "Step 2: Consigner / Consignee", "Invoice Date", False, False, TMSFieldDataType.DATE),
-    (18, "Step 2: Consigner / Consignee", "License Plate *", True, False, TMSFieldDataType.TEXT),
-    (19, "Step 2: Consigner / Consignee", "Driver Name *", True, False, TMSFieldDataType.TEXT),
-    (20, "Step 2: Consigner / Consignee", "Driver Phone *", True, False, TMSFieldDataType.PHONE),
-    (21, "Step 3: Vendor / Pricing", "Vendor Name *", True, False, TMSFieldDataType.TEXT),
-    (22, "Step 3: Vendor / Pricing", "Account Number *", True, False, TMSFieldDataType.TEXT),
-    (23, "Step 3: Vendor / Pricing", "Account Name", False, False, TMSFieldDataType.TEXT),
-    (24, "Step 3: Vendor / Pricing", "Bank Name", False, False, TMSFieldDataType.TEXT),
-    (25, "Step 3: Vendor / Pricing", "IFSC Code", False, False, TMSFieldDataType.TEXT),
-    (26, "Step 3: Vendor / Pricing", "PAN Number", False, False, TMSFieldDataType.TEXT),
-    (27, "Step 3: Vendor / Pricing", "Customer Freight Charges *", True, False, TMSFieldDataType.NUMBER),
-    (28, "Step 3: Vendor / Pricing", "Vendor Freight Charges *", True, False, TMSFieldDataType.NUMBER),
+    (idx, step, name, mand, auto, dt)
+    for idx, step, name, mand, auto, dt, _ in UNIFIED_ERODE_COLUMNS
 ]
-
-# ---------------------------------------------------------------------------
-# Group Booking Field Definitions (72 Columns)
-# ---------------------------------------------------------------------------
-GROUP_BOOKING_COLUMNS = [
-    # Step 1: Booking (entered once)
-    (1, "Step 1: Booking (entered once)", "Booking Branch", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (2, "Step 1: Booking (entered once)", "Bill From *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (3, "Step 1: Booking (entered once)", "Order Group (FTL) *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (4, "Step 1: Booking (entered once)", "Order Type (Full Truck) *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (5, "Step 1: Booking (entered once)", "Transaction Type *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (6, "Step 1: Booking (entered once)", "Pickup Date *", True, False, TMSFieldDataType.DATE, TMSFieldScope.TRIP),
-    (7, "Step 1: Booking (entered once)", "Insurance Type *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-
-    # Step 1: Shipper block (one per shipper, + button)
-    (8, "Step 1: Shipper block (one per shipper, + button)", "Shipper *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (9, "Step 1: Shipper block (one per shipper, + button)", "Bill To *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (10, "Step 1: Shipper block (one per shipper, + button)", "Branch GSTN", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (11, "Step 1: Shipper block (one per shipper, + button)", "Service Type", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (12, "Step 1: Shipper block (one per shipper, + button)", "No Of Packages", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (13, "Step 1: Shipper block (one per shipper, + button)", "Weight (MT) *", True, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (14, "Step 1: Shipper block (one per shipper, + button)", "Unit", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (15, "Step 1: Shipper block (one per shipper, + button)", "Cubic Vol", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (16, "Step 1: Shipper block (one per shipper, + button)", "Cargo Type *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (17, "Step 1: Shipper block (one per shipper, + button)", "Loading Points *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (18, "Step 1: Shipper block (one per shipper, + button)", "Unloading Points *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (19, "Step 1: Shipper block (one per shipper, + button)", "Vehicle Type", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (20, "Step 1: Shipper block (one per shipper, + button)", "Delivery On", False, False, TMSFieldDataType.DATE, TMSFieldScope.TRIP),
-    (21, "Step 1: Shipper block (one per shipper, + button)", "POD On", False, False, TMSFieldDataType.DATE, TMSFieldScope.TRIP),
-
-    # Step 2: Trip detail (truck and driver, entered once)
-    (22, "Step 2: Trip detail (truck and driver, entered once)", "Vendor Type (Own / Market) *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (23, "Step 2: Trip detail (truck and driver, entered once)", "License Plate *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (24, "Step 2: Trip detail (truck and driver, entered once)", "Driver Name *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (25, "Step 2: Trip detail (truck and driver, entered once)", "Driver Phone *", True, False, TMSFieldDataType.PHONE, TMSFieldScope.TRIP),
-    (26, "Step 2: Trip detail (truck and driver, entered once)", "Driver License", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (27, "Step 2: Trip detail (truck and driver, entered once)", "Driver DOB", False, False, TMSFieldDataType.DATE, TMSFieldScope.TRIP),
-    (28, "Step 2: Trip detail (truck and driver, entered once)", "Insurance Company", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (29, "Step 2: Trip detail (truck and driver, entered once)", "Insurance Reference", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (30, "Step 2: Trip detail (truck and driver, entered once)", "GPS Provider", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-
-    # Step 2: Consignment block (one row per LR, + button)
-    (31, "Step 2: Consignment block (one row per LR, + button)", "Consignment (1A, 1B, ...)", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
-    (32, "Step 2: Consignment block (one row per LR, + button)", "Shipper (1st dropdown)", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
-    (33, "Step 2: Consignment block (one row per LR, + button)", "Party (2nd dropdown, e.g. Third Party)", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
-    (34, "Step 2: Consignment block (one row per LR, + button)", "No. Of Packs", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
-    (35, "Step 2: Consignment block (one row per LR, + button)", "Weight", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
-    (36, "Step 2: Consignment block (one row per LR, + button)", "Unit", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
-    (37, "Step 2: Consignment block (one row per LR, + button)", "Volume", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
-    (38, "Step 2: Consignment block (one row per LR, + button)", "LR Number", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
-    (39, "Step 2: Consignment block (one row per LR, + button)", "LR Remarks", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
-    (40, "Step 2: Consignment block (one row per LR, + button)", "Eway Bill", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
-    (41, "Step 2: Consignment block (one row per LR, + button)", "E-Way Expiry", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
-    (42, "Step 2: Consignment block (one row per LR, + button)", "Description (cargo type)", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
-    (43, "Step 2: Consignment block (one row per LR, + button)", "Invoice No", False, False, TMSFieldDataType.TEXT, TMSFieldScope.CONSIGNMENT),
-    (44, "Step 2: Consignment block (one row per LR, + button)", "Invoice Value", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
-    (45, "Step 2: Consignment block (one row per LR, + button)", "Invoice Date", False, False, TMSFieldDataType.DATE, TMSFieldScope.CONSIGNMENT),
-    (46, "Step 2: Consignment block (one row per LR, + button)", "Freight Charges", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.CONSIGNMENT),
-
-    # Step 3: Vendor / Pricing
-    (47, "Step 3: Vendor / Pricing", "Vendor Name *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (48, "Step 3: Vendor / Pricing", "Vendor Code *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (49, "Step 3: Vendor / Pricing", "Account Number *", True, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (50, "Step 3: Vendor / Pricing", "Account Name", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (51, "Step 3: Vendor / Pricing", "Bank Name", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (52, "Step 3: Vendor / Pricing", "IFSC Code", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (53, "Step 3: Vendor / Pricing", "PAN Number", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (54, "Step 3: Vendor / Pricing", "PO/WO Number", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (55, "Step 3: Vendor / Pricing", "Billing Basis", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (56, "Step 3: Vendor / Pricing", "Advance (%)", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (57, "Step 3: Vendor / Pricing", "Upload File Type", False, False, TMSFieldDataType.TEXT, TMSFieldScope.TRIP),
-    (58, "Step 3: Vendor / Pricing", "Customer Freight Charges *", True, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (59, "Step 3: Vendor / Pricing", "Customer Loading Charges", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (60, "Step 3: Vendor / Pricing", "Customer Unloading Charges", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (61, "Step 3: Vendor / Pricing", "Customer Detention Charges", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (62, "Step 3: Vendor / Pricing", "Customer Misc Charges", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (63, "Step 3: Vendor / Pricing", "Customer Total Charges (auto)", False, True, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (64, "Step 3: Vendor / Pricing", "Vendor Freight Charges *", True, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (65, "Step 3: Vendor / Pricing", "Vendor Loading Charges", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (66, "Step 3: Vendor / Pricing", "Vendor Unloading Charges", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (67, "Step 3: Vendor / Pricing", "Vendor Detention Charges", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (68, "Step 3: Vendor / Pricing", "Vendor Misc Charges", False, False, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (69, "Step 3: Vendor / Pricing", "Vendor Total Charges (auto)", False, True, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (70, "Step 3: Vendor / Pricing", "Margin % (auto)", False, True, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (71, "Step 3: Vendor / Pricing", "Margin Value (auto)", False, True, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-    (72, "Step 3: Vendor / Pricing", "Advance Value (auto)", False, True, TMSFieldDataType.NUMBER, TMSFieldScope.TRIP),
-]
+GROUP_BOOKING_COLUMNS = UNIFIED_ERODE_COLUMNS
 
 
 class TMSMapperService:
@@ -481,17 +408,12 @@ class TMSMapperService:
             or "kunnamkulam" in full_signal_text
         )
 
-        is_sun_paper = "sun paper" in full_signal_text or "sun" in full_signal_text
-
-        if is_sun_paper:
-            default_shipper = "Sun Paper Mill"
-            default_loading_point = "Cheranmahadevi / Tirunelveli"
-        elif is_tirunelveli:
-            default_shipper = "Seshasayee Paper and Boards Limited"
-            default_loading_point = "Cheranmahadevi / Tirunelveli"
+        if is_tirunelveli:
+            default_shipper = "Seshasayee Paper and Boards Ltd, Tirunelveli"
+            default_loading_point = "Tirunelveli"
         else:
-            default_shipper = "Seshasayee Paper and Boards Limited"
-            default_loading_point = "Pallipalayam / Erode"
+            default_shipper = "Seshasayee Paper and Boards Ltd, Erode"
+            default_loading_point = "Pallipalayam"
 
         # Collect source pages
         source_pages: set[int] = set()
@@ -561,10 +483,10 @@ class TMSMapperService:
         calc_wt = dossier.truck_total_weight_mt
         if not calc_wt or calc_wt <= 0.0:
             calc_wt = sum(c.governing_weight_mt for c in dossier.reconciled_consignments if getattr(c, "governing_weight_mt", None))
-        wt_mt = round(calc_wt, 3) if calc_wt else 0.0
+        wt_mt = round(calc_wt, 4) if calc_wt else 0.0
         wt_status = FieldStatus.VERIFIED if wt_mt > 0.0 else FieldStatus.NOT_FOUND
         trip_fields["weight_mt"] = TMSExtractedField(
-            field_name="Weight (MT) *",
+            field_name="Weight (MT)",
             clean_id="weight_mt",
             value=wt_mt if wt_status == FieldStatus.VERIFIED else None,
             status=wt_status,
@@ -641,7 +563,7 @@ class TMSMapperService:
             freight_conf = 0.0
 
         trip_fields["customer_freight_charges"] = TMSExtractedField(
-            field_name="Customer Freight Charges *",
+            field_name="Despatch Frt Amt",
             clean_id="customer_freight_charges",
             value=freight_val,
             status=freight_status,
@@ -649,7 +571,7 @@ class TMSMapperService:
             source_page=min(source_pages) if source_pages else 1,
             source_doc="Despatch Freight / LR Rate",
             audit_note=freight_note,
-            is_mandatory=True,
+            is_mandatory=False,
             data_type=TMSFieldDataType.NUMBER,
         )
 
@@ -678,9 +600,9 @@ class TMSMapperService:
             data_type=TMSFieldDataType.TEXT,
         )
 
-        # Booking Branch & Bill From
-        branch_name = "Tirunelveli Branch" if (is_tirunelveli or dossier.loading_point == LoadingPoint.TIRUNELVELI) else "Erode Branch"
+        # Booking Branch, From, Consignor
         branch_short = "Tirunelveli" if (is_tirunelveli or dossier.loading_point == LoadingPoint.TIRUNELVELI) else "Erode"
+        from_place = "Tirunelveli" if (is_tirunelveli or dossier.loading_point == LoadingPoint.TIRUNELVELI) else "Pallipalayam"
 
         trip_fields["booking_branch"] = TMSExtractedField(
             field_name="Booking Branch",
@@ -694,37 +616,39 @@ class TMSMapperService:
             data_type=TMSFieldDataType.TEXT,
         )
 
-        trip_fields["bill_from"] = TMSExtractedField(
-            field_name="Bill From *",
-            clean_id="bill_from",
-            value=branch_name,
+        trip_fields["from_place"] = TMSExtractedField(
+            field_name="From",
+            clean_id="from_place",
+            value=from_place,
             status=FieldStatus.VERIFIED,
             confidence=0.99,
             source_page=min(source_pages) if source_pages else 1,
-            source_doc="Operating Entity",
+            source_doc="Loading Origin",
+            is_mandatory=True,
+            data_type=TMSFieldDataType.TEXT,
+        )
+
+        trip_fields["consignor"] = TMSExtractedField(
+            field_name="Consignor",
+            clean_id="consignor",
+            value=default_shipper,
+            status=FieldStatus.VERIFIED,
+            confidence=0.99,
+            source_page=min(source_pages) if source_pages else 1,
+            source_doc="Mill Consignor Header",
             is_mandatory=True,
             data_type=TMSFieldDataType.TEXT,
         )
 
         trip_fields["bill_to"] = TMSExtractedField(
-            field_name="Bill To *",
+            field_name="Bill To / Party on LR",
             clean_id="bill_to",
             value=dossier.reconciled_consignments[0].bill_to if dossier.reconciled_consignments and dossier.reconciled_consignments[0].bill_to else None,
             status=FieldStatus.VERIFIED if (dossier.reconciled_consignments and dossier.reconciled_consignments[0].bill_to) else FieldStatus.NOT_FOUND,
             confidence=0.90 if (dossier.reconciled_consignments and dossier.reconciled_consignments[0].bill_to) else 0.0,
-            is_mandatory=True,
+            is_mandatory=False,
             data_type=TMSFieldDataType.TEXT,
-            audit_note="Consignee or Third-Party Dealer to be billed",
-        )
-
-        trip_fields["vehicle_type"] = TMSExtractedField(
-            field_name="Vehicle Type *" if not is_group else "Vehicle Type",
-            clean_id="vehicle_type",
-            value="32 FT Multi-Axle / Taurus",
-            status=FieldStatus.VERIFIED,
-            confidence=0.85,
-            is_mandatory=not is_group,
-            data_type=TMSFieldDataType.TEXT,
+            audit_note="Party on LR / Bill To",
         )
 
         raw_driver = getattr(dossier, "driver_name", None)
@@ -747,27 +671,39 @@ class TMSMapperService:
         elif is_garbled_driver_name(raw_driver):
             driver_val = None
             driver_status = FieldStatus.NEEDS_REVIEW
-            driver_audit = "Driver Name unreadable/garbled OCR text; manual entry required"
+            driver_audit = "Driver Name unreadable/garbled OCR text; manual review required"
             driver_conf = 0.0
         else:
             driver_val = None
             driver_status = FieldStatus.NOT_FOUND
-            driver_audit = "Driver Name required by TMS"
+            driver_audit = "Driver Name missing from source document"
             driver_conf = 0.0
 
         trip_fields["driver_name"] = TMSExtractedField(
-            field_name="Driver Name *",
+            field_name="Driver Name",
             clean_id="driver_name",
             value=driver_val,
             status=driver_status,
             confidence=driver_conf,
             source_page=min(source_pages) if (driver_val and source_pages) else None,
-            is_mandatory=True,
+            is_mandatory=False,
             data_type=TMSFieldDataType.TEXT,
             audit_note=driver_audit,
         )
 
-        # Rule 3: Driver Phone strictly from 'Driver Phone No.'; never from 'Owner Phone No.'
+        d_addr_val = getattr(dossier, "driver_address", None)
+        trip_fields["driver_address"] = TMSExtractedField(
+            field_name="Driver Address",
+            clean_id="driver_address",
+            value=d_addr_val,
+            status=FieldStatus.VERIFIED if d_addr_val else FieldStatus.NOT_FOUND,
+            confidence=0.90 if d_addr_val else 0.0,
+            source_page=min(source_pages) if (d_addr_val and source_pages) else None,
+            is_mandatory=False,
+            data_type=TMSFieldDataType.TEXT,
+        )
+
+        # Driver Phone strictly from 'Driver Phone No.'; never from 'Owner Phone No.'
         phone_val = getattr(dossier, "driver_phone", None) or m_phone
         valid_phone = False
         if phone_val:
@@ -781,20 +717,20 @@ class TMSMapperService:
                 phone_val = None
 
         trip_fields["driver_phone"] = TMSExtractedField(
-            field_name="Driver Phone *",
+            field_name="Driver Phone",
             clean_id="driver_phone",
             value=phone_val if valid_phone else None,
             status=FieldStatus.VERIFIED if valid_phone else FieldStatus.NOT_FOUND,
             confidence=0.92 if valid_phone else 0.0,
             source_page=min(source_pages) if (phone_val and source_pages) else None,
-            is_mandatory=True,
+            is_mandatory=False,
             data_type=TMSFieldDataType.PHONE,
-            audit_note="10-digit mobile number from trip sheet" if valid_phone else "check driver phone; manual entry required",
+            audit_note="10-digit mobile number from trip sheet" if valid_phone else "check driver phone",
         )
 
         raw_license = getattr(dossier, "driver_license", None)
         trip_fields["driver_license"] = TMSExtractedField(
-            field_name="Driver License",
+            field_name="DL No",
             clean_id="driver_license",
             value=raw_license,
             status=FieldStatus.VERIFIED if raw_license else FieldStatus.NOT_FOUND,
@@ -802,149 +738,68 @@ class TMSMapperService:
             source_page=min(source_pages) if (raw_license and source_pages) else None,
             is_mandatory=False,
             data_type=TMSFieldDataType.TEXT,
-            audit_note="Driver Driving Licence from trip sheet header" if raw_license else "Driver License optional/review",
+            audit_note="Driver Driving Licence from trip sheet header" if raw_license else None,
         )
 
-        trip_fields["vendor_name"] = TMSExtractedField(
-            field_name="Vendor Name *",
-            clean_id="vendor_name",
-            value=None,
-            status=FieldStatus.NOT_FOUND,
-            confidence=0.0,
-            is_mandatory=True,
+        # Owner Name, Address, Phone
+        o_name = getattr(dossier, "owner_name", None)
+        trip_fields["owner_name"] = TMSExtractedField(
+            field_name="Owner Name",
+            clean_id="owner_name",
+            value=o_name,
+            status=FieldStatus.VERIFIED if o_name else FieldStatus.NOT_FOUND,
+            confidence=0.90 if o_name else 0.0,
+            source_page=min(source_pages) if (o_name and source_pages) else None,
+            is_mandatory=False,
             data_type=TMSFieldDataType.TEXT,
-            audit_note="Transport vendor / vehicle owner",
         )
-
-        trip_fields["account_number"] = TMSExtractedField(
-            field_name="Account Number *",
-            clean_id="account_number",
-            value=None,
-            status=FieldStatus.NOT_FOUND,
-            confidence=0.0,
-            is_mandatory=True,
+        o_addr = getattr(dossier, "owner_address", None)
+        trip_fields["owner_address"] = TMSExtractedField(
+            field_name="Owner Address",
+            clean_id="owner_address",
+            value=o_addr,
+            status=FieldStatus.VERIFIED if o_addr else FieldStatus.NOT_FOUND,
+            confidence=0.90 if o_addr else 0.0,
+            source_page=min(source_pages) if (o_addr and source_pages) else None,
+            is_mandatory=False,
             data_type=TMSFieldDataType.TEXT,
-            audit_note="Vendor bank account number for freight settlement",
+        )
+        o_phone = getattr(dossier, "owner_phone", None)
+        if o_phone:
+            o_phone_digits = re.sub(r"[^\d]", "", str(o_phone))
+            o_phone = o_phone_digits[-10:] if len(o_phone_digits) >= 10 else None
+        trip_fields["owner_phone"] = TMSExtractedField(
+            field_name="Owner Phone",
+            clean_id="owner_phone",
+            value=o_phone,
+            status=FieldStatus.VERIFIED if o_phone else FieldStatus.NOT_FOUND,
+            confidence=0.90 if o_phone else 0.0,
+            source_page=min(source_pages) if (o_phone and source_pages) else None,
+            is_mandatory=False,
+            data_type=TMSFieldDataType.PHONE,
         )
 
-        trip_fields["vendor_freight_charges"] = TMSExtractedField(
-            field_name="Vendor Freight Charges *",
-            clean_id="vendor_freight_charges",
-            value=None,
-            status=FieldStatus.NOT_FOUND,
-            confidence=0.0,
-            is_mandatory=True,
-            data_type=TMSFieldDataType.NUMBER,
-            audit_note="Agreed vehicle freight payable to vendor",
+        # Agreement No & PDF File (Tirunelveli / batch metadata)
+        ag_no = getattr(dossier, "agreement_no", None)
+        trip_fields["agreement_no"] = TMSExtractedField(
+            field_name="Agreement No",
+            clean_id="agreement_no",
+            value=ag_no,
+            status=FieldStatus.VERIFIED if ag_no else FieldStatus.NOT_FOUND,
+            confidence=0.95 if ag_no else 0.0,
+            is_mandatory=False,
+            data_type=TMSFieldDataType.TEXT,
         )
-
-        if is_group:
-            trip_fields["order_group_ftl"] = TMSExtractedField(
-                field_name="Order Group (FTL) *",
-                clean_id="order_group_ftl",
-                value="FTL",
-                status=FieldStatus.VERIFIED,
-                confidence=1.0,
-                is_mandatory=True,
-                data_type=TMSFieldDataType.TEXT,
-            )
-            trip_fields["order_type_full_truck"] = TMSExtractedField(
-                field_name="Order Type (Full Truck) *",
-                clean_id="order_type_full_truck",
-                value="Full Truck",
-                status=FieldStatus.VERIFIED,
-                confidence=1.0,
-                is_mandatory=True,
-                data_type=TMSFieldDataType.TEXT,
-            )
-            trip_fields["transaction_type"] = TMSExtractedField(
-                field_name="Transaction Type *",
-                clean_id="transaction_type",
-                value="Standard",
-                status=FieldStatus.VERIFIED,
-                confidence=1.0,
-                is_mandatory=True,
-                data_type=TMSFieldDataType.TEXT,
-            )
-            trip_fields["insurance_type"] = TMSExtractedField(
-                field_name="Insurance Type *",
-                clean_id="insurance_type",
-                value="Owner Risk",
-                status=FieldStatus.VERIFIED,
-                confidence=1.0,
-                is_mandatory=True,
-                data_type=TMSFieldDataType.TEXT,
-            )
-            trip_fields["vendor_type"] = TMSExtractedField(
-                field_name="Vendor Type (Own / Market) *",
-                clean_id="vendor_type",
-                value="Market",
-                status=FieldStatus.VERIFIED,
-                confidence=1.0,
-                is_mandatory=True,
-                data_type=TMSFieldDataType.TEXT,
-            )
-            trip_fields["vendor_code"] = TMSExtractedField(
-                field_name="Vendor Code *",
-                clean_id="vendor_code",
-                value=None,
-                status=FieldStatus.NOT_FOUND,
-                confidence=0.0,
-                is_mandatory=True,
-                data_type=TMSFieldDataType.TEXT,
-                audit_note="ERP Vendor Code for settlement",
-            )
-            # Auto-calculated TMS fields (not mandatory for manual input)
-            trip_fields["customer_total_charges_auto"] = TMSExtractedField(
-                field_name="Customer Total Charges (auto)",
-                clean_id="customer_total_charges_auto",
-                value=None,
-                status=FieldStatus.DERIVED,
-                confidence=1.0,
-                is_mandatory=False,
-                is_auto=True,
-                data_type=TMSFieldDataType.NUMBER,
-            )
-            trip_fields["vendor_total_charges_auto"] = TMSExtractedField(
-                field_name="Vendor Total Charges (auto)",
-                clean_id="vendor_total_charges_auto",
-                value=None,
-                status=FieldStatus.DERIVED,
-                confidence=1.0,
-                is_mandatory=False,
-                is_auto=True,
-                data_type=TMSFieldDataType.NUMBER,
-            )
-            trip_fields["margin_pct_auto"] = TMSExtractedField(
-                field_name="Margin % (auto)",
-                clean_id="margin_pct_auto",
-                value=None,
-                status=FieldStatus.DERIVED,
-                confidence=1.0,
-                is_mandatory=False,
-                is_auto=True,
-                data_type=TMSFieldDataType.NUMBER,
-            )
-            trip_fields["margin_value_auto"] = TMSExtractedField(
-                field_name="Margin Value (auto)",
-                clean_id="margin_value_auto",
-                value=None,
-                status=FieldStatus.DERIVED,
-                confidence=1.0,
-                is_mandatory=False,
-                is_auto=True,
-                data_type=TMSFieldDataType.NUMBER,
-            )
-            trip_fields["advance_value_auto"] = TMSExtractedField(
-                field_name="Advance Value (auto)",
-                clean_id="advance_value_auto",
-                value=None,
-                status=FieldStatus.DERIVED,
-                confidence=1.0,
-                is_mandatory=False,
-                is_auto=True,
-                data_type=TMSFieldDataType.NUMBER,
-            )
+        pdf_file_val = getattr(dossier, "pdf_file", None)
+        trip_fields["pdf_file"] = TMSExtractedField(
+            field_name="PDF File",
+            clean_id="pdf_file",
+            value=pdf_file_val,
+            status=FieldStatus.VERIFIED if pdf_file_val else FieldStatus.NOT_FOUND,
+            confidence=0.95 if pdf_file_val else 0.0,
+            is_mandatory=False,
+            data_type=TMSFieldDataType.TEXT,
+        )
 
         # Consignments Mapping (group by LR to support multiple invoices per LR)
         lr_map: dict[str, TMSConsignmentItem] = {}
@@ -1189,37 +1044,40 @@ class TMSMapperService:
             data_type=TMSFieldDataType.TEXT,
         )
 
-        # 3. Party / Consignee
-        raw_party = rc.consignee or rc.bill_to or None
+        # 3. Party on LR / Bill To & Unloading Points
+        raw_party = rc.bill_to or rc.consignee or None
         party_name = None
         delivery_dest = rc.delivery_place
         if raw_party and not is_noise_party(raw_party):
             party_name = str(raw_party).strip()
-            if re.search(r"\bAB[1I]\s*RA[Mm][1I]\s*PAPER\b", party_name, re.I):
-                party_name = "ABIRAMI PAPER AGENCIES"
-            elif re.search(r"P[AO0][N1]I", party_name, re.I) or re.search(r"(?:SHRI\s*)?(?:N\.?K\.?\s*PANI\s*(?:BINDERS|BINDING)?\s*)?N\.?K\.?\s*PANI\s*(?:&|AND)?\s*BROTHERS", party_name, re.I):
-                party_name = "N.K. PANI & BROTHERS"
-                delivery_dest = "VELLORE"
-            elif re.search(r"CLASSIC\s+PAPER", party_name, re.I) and re.search(r"BHARATHI\s+PAPER\s+STORES", party_name, re.I):
-                party_name = "CLASSIC PAPER"
         elif rc.invoices and getattr(rc.invoices[0], "customer_name", None) and not is_noise_party(rc.invoices[0].customer_name):
             party_name = rc.invoices[0].customer_name.strip()
 
         c_fields["party_dropdown"] = TMSExtractedField(
-            field_name="Party (2nd dropdown, e.g. Third Party)" if is_group else "Consignee / Unloading Points *",
+            field_name="Bill To / Party on LR",
             clean_id="party_dropdown",
             value=party_name,
             status=FieldStatus.VERIFIED if party_name else FieldStatus.NOT_FOUND,
             confidence=0.95 if party_name else 0.0,
             source_page=rc.source_page,
             source_doc=f"Consignee {rc.consignee}" if rc.consignee else "Despatch Table",
-            is_mandatory=not is_group,
+            is_mandatory=False,
+            data_type=TMSFieldDataType.TEXT,
+        )
+        c_fields["bill_to"] = TMSExtractedField(
+            field_name="Bill To / Party on LR",
+            clean_id="bill_to",
+            value=party_name,
+            status=FieldStatus.VERIFIED if party_name else FieldStatus.NOT_FOUND,
+            confidence=0.95 if party_name else 0.0,
+            source_page=rc.source_page,
+            is_mandatory=False,
             data_type=TMSFieldDataType.TEXT,
         )
 
-        c_unload = format_unloading_point(party_name, delivery_dest)
+        c_unload = getattr(rc, "unloading_point", None) or format_unloading_point(party_name, delivery_dest)
         c_fields["unloading_points"] = TMSExtractedField(
-            field_name="Consignee / Unloading Points *" if not is_group else "Unloading Points *",
+            field_name="Unloading Points",
             clean_id="unloading_points",
             value=c_unload or None,
             status=FieldStatus.VERIFIED if c_unload else FieldStatus.NEEDS_REVIEW,
@@ -1231,10 +1089,62 @@ class TMSMapperService:
             data_type=TMSFieldDataType.TEXT,
         )
 
+        # Origin, Destination City, Consignor
+        from_val = getattr(rc, "from_place", None) or ("Tirunelveli" if "tirunelveli" in default_shipper.lower() else "Pallipalayam")
+        to_val = getattr(rc, "to_place", None) or (
+            " ".join(w.capitalize() for w in str(delivery_dest).split())
+            if delivery_dest and str(delivery_dest).upper() not in ("UNKNOWN", "UNKNOWN_DEST", "NONE")
+            else None
+        )
+        consignor_val = getattr(rc, "consignor", None) or default_shipper
+
+        c_fields["from_place"] = TMSExtractedField(
+            field_name="From",
+            clean_id="from_place",
+            value=from_val,
+            status=FieldStatus.VERIFIED,
+            confidence=0.99,
+            source_page=rc.source_page,
+            is_mandatory=True,
+            data_type=TMSFieldDataType.TEXT,
+        )
+        c_fields["to_place"] = TMSExtractedField(
+            field_name="To",
+            clean_id="to_place",
+            value=to_val,
+            status=FieldStatus.VERIFIED if to_val else FieldStatus.NOT_FOUND,
+            confidence=0.95 if to_val else 0.0,
+            source_page=rc.source_page,
+            is_mandatory=False,
+            data_type=TMSFieldDataType.TEXT,
+        )
+        c_fields["consignor"] = TMSExtractedField(
+            field_name="Consignor",
+            clean_id="consignor",
+            value=consignor_val,
+            status=FieldStatus.VERIFIED,
+            confidence=0.99,
+            source_page=rc.source_page,
+            is_mandatory=True,
+            data_type=TMSFieldDataType.TEXT,
+        )
+
+        lr_dt_val = format_dd_mm_yyyy(getattr(rc, "lr_date", None))
+        c_fields["lr_date"] = TMSExtractedField(
+            field_name="LR Date",
+            clean_id="lr_date",
+            value=lr_dt_val,
+            status=FieldStatus.VERIFIED if lr_dt_val else FieldStatus.NOT_FOUND,
+            confidence=0.92 if lr_dt_val else 0.0,
+            source_page=rc.source_page,
+            is_mandatory=False,
+            data_type=TMSFieldDataType.DATE,
+        )
+
         # 4. No. Of Packs
         packs = rc.total_packages
         c_fields["no_of_packs"] = TMSExtractedField(
-            field_name="No. Of Packs" if is_group else "No Of Packages",
+            field_name="Bundles / Reels",
             clean_id="no_of_packs",
             value=packs if packs > 0 else None,
             status=FieldStatus.VERIFIED if packs > 0 else FieldStatus.NOT_FOUND,
@@ -1245,11 +1155,11 @@ class TMSMapperService:
             data_type=TMSFieldDataType.NUMBER,
         )
 
-        # 5. Weight
-        wt = round(rc.governing_weight_mt, 3)
+        # 5. Weight (up to 4 decimal places) & Net Weight (MT)
+        wt = round(rc.governing_weight_mt, 4)
         wt_status = FieldStatus.VERIFIED if wt > 0.0 else FieldStatus.NOT_FOUND
         c_fields["weight"] = TMSExtractedField(
-            field_name="Weight" if is_group else "Weight (MT) *",
+            field_name="Weight (MT)",
             clean_id="weight",
             value=wt if wt > 0.0 else None,
             status=wt_status,
@@ -1257,6 +1167,20 @@ class TMSMapperService:
             source_page=rc.source_page,
             source_doc=f"{rc.governing_weight_kg:.1f} kg / 1000",
             is_mandatory=not is_group,
+            data_type=TMSFieldDataType.NUMBER,
+        )
+
+        net_mt_val = getattr(rc, "net_weight_mt", None)
+        if net_mt_val is not None:
+            net_mt_val = round(float(net_mt_val), 4)
+        c_fields["net_weight_mt"] = TMSExtractedField(
+            field_name="Net Weight (MT)",
+            clean_id="net_weight_mt",
+            value=net_mt_val,
+            status=FieldStatus.VERIFIED if net_mt_val else FieldStatus.NOT_FOUND,
+            confidence=0.95 if net_mt_val else 0.0,
+            source_page=rc.source_page,
+            is_mandatory=False,
             data_type=TMSFieldDataType.NUMBER,
         )
 
@@ -1283,13 +1207,28 @@ class TMSMapperService:
                 f"handwritten LR weight {lr_cross_kg:.1f} kg (diff: {diff_kg:+.1f} kg)"
             )
 
-        # 6. Unit
+        # 6. Unit (Reels, Bundles, Copier boxes, Boxes, Boxes + Bundles, Reels + Bundles)
+        unit_val = getattr(rc, "unit", None)
+        if not unit_val:
+            ps_low = (rc.packages_summary or "").lower()
+            if "copier" in ps_low:
+                unit_val = "Copier boxes"
+            elif "box" in ps_low and "bundle" in ps_low:
+                unit_val = "Boxes + Bundles"
+            elif "reel" in ps_low and "bundle" in ps_low:
+                unit_val = "Reels + Bundles"
+            elif "box" in ps_low:
+                unit_val = "Boxes"
+            elif "reel" in ps_low:
+                unit_val = "Reels"
+            else:
+                unit_val = "Bundles"
         c_fields["unit"] = TMSExtractedField(
             field_name="Unit",
             clean_id="unit",
-            value="MT",
+            value=unit_val,
             status=FieldStatus.VERIFIED,
-            confidence=1.0,
+            confidence=0.95,
             source_page=rc.source_page,
             is_mandatory=False,
             data_type=TMSFieldDataType.TEXT,
@@ -1396,8 +1335,22 @@ class TMSMapperService:
             data_type=TMSFieldDataType.DATE,
         )
 
-        # 14. Freight Charges (at consignment level)
-        f_amt = rc.freight_amount
+        # 14. Freight Amount (LR), Despatch Frt Amt, Despatch Fright Code, PDF Page
+        lr_frt_val = getattr(rc, "lr_freight_amount", None)
+        c_fields["lr_freight_amount"] = TMSExtractedField(
+            field_name="Freight Amount",
+            clean_id="lr_freight_amount",
+            value=round(lr_frt_val, 2) if lr_frt_val is not None else None,
+            status=FieldStatus.VERIFIED if lr_frt_val is not None else FieldStatus.NOT_FOUND,
+            confidence=0.90 if lr_frt_val is not None else 0.0,
+            source_page=rc.source_page,
+            is_mandatory=False,
+            data_type=TMSFieldDataType.NUMBER,
+        )
+
+        f_amt = getattr(rc, "despatch_freight_amount", None)
+        if f_amt is None:
+            f_amt = rc.freight_amount
         if f_amt is not None:
             if f_amt > 0.0:
                 f_status = FieldStatus.VERIFIED
@@ -1419,7 +1372,7 @@ class TMSMapperService:
             f_conf = 0.0
 
         c_fields["freight_charges"] = TMSExtractedField(
-            field_name="Freight Charges",
+            field_name="Despatch Frt Amt",
             clean_id="freight_charges",
             value=f_val,
             status=f_status,
@@ -1427,6 +1380,29 @@ class TMSMapperService:
             source_page=rc.source_page,
             source_doc="Despatch Freight / LR Rate",
             audit_note=f_note,
+            is_mandatory=False,
+            data_type=TMSFieldDataType.NUMBER,
+        )
+
+        fcode_val = getattr(rc, "despatch_fright_code", None)
+        c_fields["despatch_fright_code"] = TMSExtractedField(
+            field_name="Despatch Fright Code",
+            clean_id="despatch_fright_code",
+            value=fcode_val,
+            status=FieldStatus.VERIFIED if fcode_val is not None else FieldStatus.NOT_FOUND,
+            confidence=0.92 if fcode_val is not None else 0.0,
+            source_page=rc.source_page,
+            is_mandatory=False,
+            data_type=TMSFieldDataType.TEXT,
+        )
+
+        c_fields["pdf_page"] = TMSExtractedField(
+            field_name="PDF Page",
+            clean_id="pdf_page",
+            value=rc.source_page,
+            status=FieldStatus.VERIFIED if rc.source_page else FieldStatus.NOT_FOUND,
+            confidence=1.0 if rc.source_page else 0.0,
+            source_page=rc.source_page,
             is_mandatory=False,
             data_type=TMSFieldDataType.NUMBER,
         )

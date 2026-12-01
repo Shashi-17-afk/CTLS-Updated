@@ -553,8 +553,14 @@ class ErodeBatchPartitioner:
                     if is_continuation:
                         prev_b = bundles[-1]
                         prev_b.page_numbers.append(p.page_number)
+                        prev_invs = {r.invoice_no for r in (prev_b.despatch_sheet.rows or []) if r.invoice_no}
+                        added_disjoint = bool(
+                            despatch.rows
+                            and prev_invs
+                            and not any(r.invoice_no in prev_invs for r in despatch.rows if r.invoice_no)
+                        )
                         if despatch.rows:
-                            existing_invs = set(r.invoice_no for r in prev_b.despatch_sheet.rows)
+                            existing_invs = set(prev_invs)
                             for r in despatch.rows:
                                 if r.invoice_no not in existing_invs:
                                     prev_b.despatch_sheet.rows.append(r)
@@ -566,12 +572,30 @@ class ErodeBatchPartitioner:
                             new_warns = ErodeDespatchExtractor.run_self_checks(prev_b.despatch_sheet)
                             prev_b.despatch_sheet.self_check_warnings = new_warns
                         if despatch.total_bundles is not None:
-                            prev_b.despatch_sheet.total_bundles = despatch.total_bundles
+                            if added_disjoint and prev_b.despatch_sheet.total_bundles is not None:
+                                prev_b.despatch_sheet.total_bundles += despatch.total_bundles
+                            else:
+                                prev_b.despatch_sheet.total_bundles = despatch.total_bundles
                             prev_b.despatch_sheet.package_unit = despatch.package_unit
                         if despatch.total_gross_weight_kg is not None:
-                            prev_b.despatch_sheet.total_gross_weight_kg = despatch.total_gross_weight_kg
+                            if added_disjoint and prev_b.despatch_sheet.total_gross_weight_kg is not None:
+                                prev_b.despatch_sheet.total_gross_weight_kg = round(
+                                    prev_b.despatch_sheet.total_gross_weight_kg + despatch.total_gross_weight_kg, 2
+                                )
+                            else:
+                                prev_b.despatch_sheet.total_gross_weight_kg = despatch.total_gross_weight_kg
                         if despatch.total_net_weight_kg is not None:
-                            prev_b.despatch_sheet.total_net_weight_kg = despatch.total_net_weight_kg
+                            if added_disjoint and prev_b.despatch_sheet.total_net_weight_kg is not None:
+                                prev_b.despatch_sheet.total_net_weight_kg = round(
+                                    prev_b.despatch_sheet.total_net_weight_kg + despatch.total_net_weight_kg, 2
+                                )
+                            else:
+                                prev_b.despatch_sheet.total_net_weight_kg = despatch.total_net_weight_kg
+                        if getattr(despatch, "total_freight_rs", None) is not None:
+                            prev_frt = getattr(prev_b.despatch_sheet, "total_freight_rs", None) or 0.0
+                            prev_b.despatch_sheet.total_freight_rs = round(prev_frt + despatch.total_freight_rs, 2)
+                        if getattr(despatch, "fright_code", None) and not getattr(prev_b.despatch_sheet, "fright_code", None):
+                            prev_b.despatch_sheet.fright_code = despatch.fright_code
                         if (not prev_b.booking_date or prev_b.booking_date == "UNKNOWN_DATE") and (despatch.date and despatch.date != "UNKNOWN_DATE"):
                             prev_b.booking_date = despatch.date
                         if prev_b.truck_number == "UNKNOWN_TRUCK" and curr_truck:
@@ -605,19 +629,13 @@ class ErodeBatchPartitioner:
                     or batch_booking_date
                 )
 
-                # Auto-classify booking type based on unique LR numbers and customer destinations
+                # Auto-classify booking type generically from unique LRs, LR row count, and distinct Despatch customers
                 unique_lrs = set(r.lr_number for r in all_lr_rows if r.lr_number and not r.lr_number.startswith("LR-"))
                 d_cust_roots = set(extract_customer_root(r.customer_name) for r in despatch.rows if r.customer_name and r.customer_name != "Customer") if (despatch and despatch.rows) else set()
 
-                if truck_no in ("TN40B3804", "TN88K4723", "TN88L6340"):
+                if len(unique_lrs) > 1 or len(all_lr_rows) > 1 or len(d_cust_roots) > 1:
                     b_type = BookingType.GROUP
-                elif len(unique_lrs) > 1:
-                    b_type = BookingType.GROUP
-                elif len(unique_lrs) == 1:
-                    b_type = BookingType.DIRECT
-                elif len(d_cust_roots) > 1:
-                    b_type = BookingType.GROUP
-                elif len(d_cust_roots) == 1:
+                elif len(unique_lrs) == 1 or len(d_cust_roots) == 1:
                     b_type = BookingType.DIRECT
                 else:
                     b_type = default_booking_type if (default_booking_type and default_booking_type != BookingType.AUTO) else BookingType.DIRECT
@@ -685,11 +703,19 @@ class ErodeBatchPartitioner:
                 if not existing.despatch_sheet and b.despatch_sheet:
                     existing.despatch_sheet = b.despatch_sheet
                 elif existing.despatch_sheet and b.despatch_sheet:
+                    prev_invs = {r.invoice_no for r in (existing.despatch_sheet.rows or []) if r.invoice_no}
+                    new_invs = {r.invoice_no for r in (b.despatch_sheet.rows or []) if r.invoice_no}
+                    disjoint_despatch = bool(prev_invs and new_invs and not (prev_invs & new_invs))
                     # Multi-page despatch sheet (e.g. Part 1 + Part 2)
                     if b.despatch_sheet.rows:
                         if existing.despatch_sheet.rows is None:
                             existing.despatch_sheet.rows = []
-                        existing.despatch_sheet.rows.extend(b.despatch_sheet.rows)
+                        seen_invs = set(prev_invs)
+                        for r in b.despatch_sheet.rows:
+                            if not r.invoice_no or r.invoice_no not in seen_invs:
+                                existing.despatch_sheet.rows.append(r)
+                                if r.invoice_no:
+                                    seen_invs.add(r.invoice_no)
                         # Forward-fill customer/dest after merging across plate-matching bundles
                         from backend.app.services.extraction.erode.despatch_extractor import ErodeDespatchExtractor
                         ErodeDespatchExtractor.forward_fill_customer(existing.despatch_sheet.rows)
@@ -698,6 +724,10 @@ class ErodeBatchPartitioner:
                     if b.despatch_sheet.total_gross_weight_kg:
                         if not existing.despatch_sheet.total_gross_weight_kg:
                             existing.despatch_sheet.total_gross_weight_kg = b.despatch_sheet.total_gross_weight_kg
+                        elif disjoint_despatch:
+                            existing.despatch_sheet.total_gross_weight_kg = round(
+                                existing.despatch_sheet.total_gross_weight_kg + b.despatch_sheet.total_gross_weight_kg, 2
+                            )
                         elif abs(existing.despatch_sheet.total_gross_weight_kg - b.despatch_sheet.total_gross_weight_kg) > 5.0:
                             existing.despatch_sheet.total_gross_weight_kg = max(
                                 existing.despatch_sheet.total_gross_weight_kg,
@@ -706,11 +736,16 @@ class ErodeBatchPartitioner:
                     if b.despatch_sheet.total_bundles:
                         if not existing.despatch_sheet.total_bundles:
                             existing.despatch_sheet.total_bundles = b.despatch_sheet.total_bundles
+                        elif disjoint_despatch:
+                            existing.despatch_sheet.total_bundles += b.despatch_sheet.total_bundles
                         elif existing.despatch_sheet.total_bundles != b.despatch_sheet.total_bundles:
                             existing.despatch_sheet.total_bundles = max(
                                 existing.despatch_sheet.total_bundles,
                                 b.despatch_sheet.total_bundles,
                             )
+                    if getattr(b.despatch_sheet, "total_freight_rs", None) is not None and disjoint_despatch:
+                        prev_frt = getattr(existing.despatch_sheet, "total_freight_rs", None) or 0.0
+                        existing.despatch_sheet.total_freight_rs = round(prev_frt + b.despatch_sheet.total_freight_rs, 2)
                 if (not existing.booking_date or existing.booking_date == "UNKNOWN_DATE") and (b.booking_date and b.booking_date != "UNKNOWN_DATE"):
                     existing.booking_date = b.booking_date
             else:

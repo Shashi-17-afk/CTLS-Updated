@@ -909,14 +909,14 @@
         allTextSignals.includes('mukkudal') ||
         isSunPaper;
 
-      let defaultShipper = 'Seshasayee Paper and Boards Limited';
-      let defaultLoading = 'Cheranmahadevi / Tirunelveli';
+      let defaultShipper = 'Seshasayee Paper and Boards Ltd, Tirunelveli';
+      let defaultLoading = 'Tirunelveli';
       if (isSunPaper) {
         defaultShipper = 'Sun Paper Mill';
         defaultLoading = 'Cheranmahadevi / Tirunelveli';
       } else if (!isTirunelveli) {
-        defaultShipper = 'Seshasayee Paper and Boards Limited';
-        defaultLoading = 'Pallipalayam / Erode';
+        defaultShipper = 'Seshasayee Paper and Boards Ltd, Erode';
+        defaultLoading = 'Pallipalayam';
       }
 
       const sourcePages = [];
@@ -929,7 +929,7 @@
 
       const uniqueDests = Array.from(new Set(
         (dossier.reconciled_consignments || [])
-          .map((c) => c.delivery_place || c.consignee || c.bill_to)
+          .map((c) => c.unloading_point || c.delivery_place || c.consignee || c.bill_to)
           .filter(Boolean)
       ));
       const destVal = uniqueDests.join(', ') || null;
@@ -962,19 +962,9 @@
           is_mandatory: true,
           data_type: 'date',
         },
-        shipper: {
-          field_name: 'Shipper *',
-          clean_id: 'shipper',
-          value: defaultShipper,
-          status: 'VERIFIED',
-          confidence: 0.99,
-          source_page: sourcePages[0] || 1,
-          is_mandatory: true,
-          data_type: 'text',
-        },
-        loading_points: {
-          field_name: 'Loading Points *',
-          clean_id: 'loading_points',
+        from_place: {
+          field_name: 'From *',
+          clean_id: 'from_place',
           value: defaultLoading,
           status: 'VERIFIED',
           confidence: 0.99,
@@ -982,8 +972,18 @@
           is_mandatory: true,
           data_type: 'text',
         },
+        consignor: {
+          field_name: 'Consignor *',
+          clean_id: 'consignor',
+          value: defaultShipper,
+          status: 'VERIFIED',
+          confidence: 0.99,
+          source_page: sourcePages[0] || 1,
+          is_mandatory: true,
+          data_type: 'text',
+        },
         unloading_points: {
-          field_name: 'Consignee / Unloading Points *',
+          field_name: 'Unloading Points *',
           clean_id: 'unloading_points',
           value: destVal,
           status: destVal ? 'VERIFIED' : 'NOT_FOUND',
@@ -995,7 +995,7 @@
         weight_mt: {
           field_name: 'Weight (MT) *',
           clean_id: 'weight_mt',
-          value: calcWt > 0 ? Number(calcWt.toFixed(3)) : null,
+          value: calcWt > 0 ? Number(calcWt.toFixed(4)) : null,
           status: (calcWt > 0) ? 'VERIFIED' : 'NOT_FOUND',
           confidence: 0.96,
           source_page: sourcePages[0] || 1,
@@ -1003,7 +1003,7 @@
           data_type: 'number',
         },
         no_of_packages: {
-          field_name: 'No Of Packages',
+          field_name: 'Bundles / Reels',
           clean_id: 'no_of_packages',
           value: calcPkgs > 0 ? calcPkgs : null,
           status: (calcPkgs > 0) ? 'VERIFIED' : 'NOT_FOUND',
@@ -1012,101 +1012,105 @@
           is_mandatory: false,
           data_type: 'number',
         },
-        cargo_type: {
-          field_name: 'Cargo Type *',
-          clean_id: 'cargo_type',
-          value: 'Paper Reels / Bundles',
-          status: 'VERIFIED',
-          confidence: 0.95,
-          source_page: sourcePages[0] || 1,
-          is_mandatory: true,
-          data_type: 'text',
-        },
         customer_freight_charges: {
-          field_name: 'Customer Freight Charges *',
+          field_name: 'Despatch Frt Amt',
           clean_id: 'customer_freight_charges',
           value: dossier.truck_total_freight_rs || 0.0,
           status: (dossier.truck_total_freight_rs > 0) ? 'VERIFIED' : 'NEEDS_REVIEW',
           confidence: 0.90,
           source_page: sourcePages[0] || 1,
           audit_note: dossier.truck_total_freight_rs === 0 ? 'Party Freight (0.00 / Dealer pays)' : null,
-          is_mandatory: true,
+          is_mandatory: false,
           data_type: 'number',
         },
-        bill_from: {
-          field_name: 'Bill From *',
-          clean_id: 'bill_from',
-          value: null,
-          status: 'NOT_FOUND',
-          confidence: 0.0,
-          is_mandatory: true,
+        owner_name: {
+          field_name: 'Owner Name',
+          clean_id: 'owner_name',
+          value: dossier.owner_name || null,
+          status: dossier.owner_name ? 'VERIFIED' : 'NOT_FOUND',
+          confidence: dossier.owner_name ? 0.90 : 0.0,
+          source_page: sourcePages[0] || 1,
+          is_mandatory: false,
           data_type: 'text',
-          audit_note: 'Operating branch / billing entity',
         },
-        bill_to: {
-          field_name: 'Bill To *',
-          clean_id: 'bill_to',
-          value: (dossier.reconciled_consignments && dossier.reconciled_consignments[0]?.bill_to) || null,
-          status: (dossier.reconciled_consignments && dossier.reconciled_consignments[0]?.bill_to) ? 'VERIFIED' : 'NOT_FOUND',
-          confidence: 0.90,
-          is_mandatory: true,
+        owner_address: {
+          field_name: 'Owner Address',
+          clean_id: 'owner_address',
+          value: dossier.owner_address || null,
+          status: dossier.owner_address ? 'VERIFIED' : 'NOT_FOUND',
+          confidence: dossier.owner_address ? 0.90 : 0.0,
+          source_page: sourcePages[0] || 1,
+          is_mandatory: false,
           data_type: 'text',
-          audit_note: 'Billed party name',
+        },
+        owner_phone: {
+          field_name: 'Owner Phone',
+          clean_id: 'owner_phone',
+          value: dossier.owner_phone || null,
+          status: dossier.owner_phone ? 'VERIFIED' : 'NOT_FOUND',
+          confidence: dossier.owner_phone ? 0.90 : 0.0,
+          source_page: sourcePages[0] || 1,
+          is_mandatory: false,
+          data_type: 'phone',
         },
         driver_name: {
-          field_name: 'Driver Name *',
+          field_name: 'Driver Name',
           clean_id: 'driver_name',
           value: dossier.driver_name || null,
           status: dossier.driver_name ? 'VERIFIED' : 'NOT_FOUND',
           confidence: dossier.driver_name ? 0.92 : 0.0,
           source_page: sourcePages[0] || 1,
-          is_mandatory: true,
+          is_mandatory: false,
+          data_type: 'text',
+        },
+        driver_address: {
+          field_name: 'Driver Address',
+          clean_id: 'driver_address',
+          value: dossier.driver_address || null,
+          status: dossier.driver_address ? 'VERIFIED' : 'NOT_FOUND',
+          confidence: dossier.driver_address ? 0.90 : 0.0,
+          source_page: sourcePages[0] || 1,
+          is_mandatory: false,
           data_type: 'text',
         },
         driver_phone: {
-          field_name: 'Driver Phone *',
+          field_name: 'Driver Phone',
           clean_id: 'driver_phone',
-          value: dossier.driver_phone || dossier.owner_phone || null,
-          status: (dossier.driver_phone || dossier.owner_phone) ? 'VERIFIED' : 'NOT_FOUND',
-          confidence: (dossier.driver_phone || dossier.owner_phone) ? 0.92 : 0.0,
+          value: dossier.driver_phone || null,
+          status: dossier.driver_phone ? 'VERIFIED' : 'NOT_FOUND',
+          confidence: dossier.driver_phone ? 0.92 : 0.0,
           source_page: sourcePages[0] || 1,
-          is_mandatory: true,
+          is_mandatory: false,
           data_type: 'phone',
         },
-        vendor_name: {
-          field_name: 'Vendor Name *',
-          clean_id: 'vendor_name',
-          value: null,
-          status: 'NOT_FOUND',
-          confidence: 0.0,
-          is_mandatory: true,
+        driver_license: {
+          field_name: 'DL No',
+          clean_id: 'driver_license',
+          value: dossier.driver_license || null,
+          status: dossier.driver_license ? 'VERIFIED' : 'NOT_FOUND',
+          confidence: dossier.driver_license ? 0.90 : 0.0,
+          source_page: sourcePages[0] || 1,
+          is_mandatory: false,
           data_type: 'text',
         },
-        account_number: {
-          field_name: 'Account Number *',
-          clean_id: 'account_number',
-          value: null,
-          status: 'NOT_FOUND',
-          confidence: 0.0,
-          is_mandatory: true,
+        agreement_no: {
+          field_name: 'Agreement No',
+          clean_id: 'agreement_no',
+          value: dossier.agreement_no || null,
+          status: dossier.agreement_no ? 'VERIFIED' : 'NOT_FOUND',
+          confidence: dossier.agreement_no ? 0.95 : 0.0,
+          source_page: sourcePages[0] || 1,
+          is_mandatory: false,
           data_type: 'text',
         },
-        vendor_freight_charges: {
-          field_name: 'Vendor Freight Charges *',
-          clean_id: 'vendor_freight_charges',
-          value: null,
-          status: 'NOT_FOUND',
-          confidence: 0.0,
-          is_mandatory: true,
-          data_type: 'number',
-        },
-        vendor_code: {
-          field_name: 'Vendor Code *',
-          clean_id: 'vendor_code',
-          value: null,
-          status: 'NOT_FOUND',
-          confidence: 0.0,
-          is_mandatory: true,
+        pdf_file: {
+          field_name: 'PDF File',
+          clean_id: 'pdf_file',
+          value: dossier.pdf_file || sourceData.original_filename || null,
+          status: (dossier.pdf_file || sourceData.original_filename) ? 'VERIFIED' : 'NOT_FOUND',
+          confidence: 0.95,
+          source_page: sourcePages[0] || 1,
+          is_mandatory: false,
           data_type: 'text',
         },
       };
@@ -1160,7 +1164,11 @@
           invRecords.push(...rc.invoice_records);
         }
 
-        const c_dest = rc.delivery_place || rc.consignee || rc.bill_to || null;
+        const c_dest = rc.unloading_point || rc.delivery_place || rc.consignee || rc.bill_to || null;
+        const c_bill_to = rc.bill_to || rc.consignee || null;
+        const c_unit = rc.unit || 'Bundles';
+        const c_wt = rc.governing_weight_mt ? Number(Number(rc.governing_weight_mt).toFixed(4)) : 0.0;
+        const c_net_wt = rc.net_weight_mt != null ? Number(Number(rc.net_weight_mt).toFixed(4)) : null;
 
         return {
           consignment_index: c_idx + 1,
@@ -1169,20 +1177,29 @@
           source_page: rc.source_page,
           fields: {
             consignment_code: { field_name: 'Consignment (1A, 1B, ...)', clean_id: 'consignment_code', value: c_code, status: 'VERIFIED', is_mandatory: false, data_type: 'text' },
-            party_dropdown: { field_name: 'Party (2nd dropdown, e.g. Third Party)', clean_id: 'party_dropdown', value: rc.consignee || rc.bill_to || null, status: 'VERIFIED', is_mandatory: false, data_type: 'text' },
-            unloading_points: { field_name: 'Consignee / Unloading Points *', clean_id: 'unloading_points', value: c_dest, status: c_dest ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: true, data_type: 'text' },
-            no_of_packs: { field_name: 'No. Of Packs', clean_id: 'no_of_packs', value: rc.total_packages || 0, status: 'VERIFIED', is_mandatory: false, data_type: 'number' },
-            weight: { field_name: 'Weight', clean_id: 'weight', value: rc.governing_weight_mt || 0.0, status: 'VERIFIED', is_mandatory: false, data_type: 'number' },
+            lr_number: { field_name: 'LR No', clean_id: 'lr_number', value: rc.lr_number_raw || null, status: 'VERIFIED', is_mandatory: false, data_type: 'text' },
+            lr_date: { field_name: 'LR Date', clean_id: 'lr_date', value: rc.lr_date || null, status: rc.lr_date ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'date' },
+            from_place: { field_name: 'From', clean_id: 'from_place', value: rc.from_place || defaultLoading, status: 'VERIFIED', is_mandatory: true, data_type: 'text' },
+            to_place: { field_name: 'To', clean_id: 'to_place', value: rc.to_place || rc.delivery_place || null, status: (rc.to_place || rc.delivery_place) ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'text' },
+            consignor: { field_name: 'Consignor', clean_id: 'consignor', value: rc.consignor || defaultShipper, status: 'VERIFIED', is_mandatory: true, data_type: 'text' },
+            bill_to: { field_name: 'Bill To / Party on LR', clean_id: 'bill_to', value: c_bill_to, status: c_bill_to ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'text' },
+            party_dropdown: { field_name: 'Bill To / Party on LR', clean_id: 'party_dropdown', value: c_bill_to, status: c_bill_to ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'text' },
+            unloading_points: { field_name: 'Unloading Points', clean_id: 'unloading_points', value: c_dest, status: c_dest ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: true, data_type: 'text' },
+            no_of_packs: { field_name: 'Bundles / Reels', clean_id: 'no_of_packs', value: rc.total_packages || 0, status: 'VERIFIED', is_mandatory: false, data_type: 'number' },
+            unit: { field_name: 'Unit', clean_id: 'unit', value: c_unit, status: 'VERIFIED', is_mandatory: false, data_type: 'text' },
+            weight: { field_name: 'Weight (MT)', clean_id: 'weight', value: c_wt, status: c_wt > 0 ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'number' },
+            net_weight_mt: { field_name: 'Net Weight (MT)', clean_id: 'net_weight_mt', value: c_net_wt, status: c_net_wt != null ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'number' },
             handwritten_weight_kg: { field_name: 'Handwritten LR Weight (kg)', clean_id: 'handwritten_weight_kg', value: rc.lr_crosscheck_weight_kg || null, status: rc.lr_crosscheck_weight_kg ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'number' },
-            unit: { field_name: 'Unit', clean_id: 'unit', value: 'MT', status: 'VERIFIED', is_mandatory: false, data_type: 'text' },
-            lr_number: { field_name: 'LR Number', clean_id: 'lr_number', value: rc.lr_number_raw || null, status: 'VERIFIED', is_mandatory: false, data_type: 'text' },
-            eway_bill: { field_name: 'Eway Bill', clean_id: 'eway_bill', value: rc.eway_bills_cell || null, status: rc.eway_bills_cell ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'text' },
+            eway_bill: { field_name: 'E-way Bill Nos', clean_id: 'eway_bill', value: rc.eway_bills_cell || null, status: rc.eway_bills_cell ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'text' },
             eway_expiry: { field_name: 'E-Way Expiry', clean_id: 'eway_expiry', value: rc.eway_expiry_cell || null, status: rc.eway_expiry_cell ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'text' },
             description_cargo_type: { field_name: 'Description (cargo type)', clean_id: 'description_cargo_type', value: rc.packages_summary || 'Paper Reels / Bundles', status: 'VERIFIED', is_mandatory: false, data_type: 'text' },
-            invoice_no: { field_name: 'Invoice No', clean_id: 'invoice_no', value: rc.compressed_invoices_cell || null, status: rc.compressed_invoices_cell ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'text' },
+            invoice_no: { field_name: 'Invoice Nos', clean_id: 'invoice_no', value: rc.compressed_invoices_cell || null, status: rc.compressed_invoices_cell ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'text' },
             invoice_value: { field_name: 'Invoice Value', clean_id: 'invoice_value', value: rc.total_value_rs || 0.0, status: rc.total_value_rs > 0 ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'number' },
             invoice_date: { field_name: 'Invoice Date', clean_id: 'invoice_date', value: (rc.invoice_date && rc.invoice_date !== 'UNKNOWN_DATE') ? rc.invoice_date : null, status: (rc.invoice_date && rc.invoice_date !== 'UNKNOWN_DATE') ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'date' },
-            freight_charges: { field_name: 'Freight Charges', clean_id: 'freight_charges', value: rc.freight_amount || 0.0, status: rc.freight_amount > 0 ? 'VERIFIED' : 'NEEDS_REVIEW', is_mandatory: false, data_type: 'number' },
+            lr_freight_amount: { field_name: 'Freight Amount', clean_id: 'lr_freight_amount', value: rc.lr_freight_amount != null ? rc.lr_freight_amount : null, status: rc.lr_freight_amount != null ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'number' },
+            freight_charges: { field_name: 'Despatch Frt Amt', clean_id: 'freight_charges', value: rc.despatch_freight_amount != null ? rc.despatch_freight_amount : (rc.freight_amount || 0.0), status: (rc.despatch_freight_amount || rc.freight_amount) > 0 ? 'VERIFIED' : 'NEEDS_REVIEW', is_mandatory: false, data_type: 'number' },
+            despatch_fright_code: { field_name: 'Despatch Fright Code', clean_id: 'despatch_fright_code', value: rc.despatch_fright_code || null, status: rc.despatch_fright_code ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'text' },
+            pdf_page: { field_name: 'PDF Page', clean_id: 'pdf_page', value: rc.source_page || null, status: rc.source_page ? 'VERIFIED' : 'NOT_FOUND', is_mandatory: false, data_type: 'number' },
           },
           invoice_records: invRecords,
         };
@@ -1198,13 +1215,13 @@
       trucks.push({
         truck_index: truckIndex,
         truck_number: dossier.truck_number || `TRUCK-${truckIndex}`,
-        booking_date: dossier.booking_date || '2026-01-24',
+        booking_date: dossier.booking_date || null,
         booking_type: dossier.booking_type || 'group',
         loading_point: dossier.loading_point || (isTirunelveli ? 'tirunelveli' : 'erode'),
         source_pages: sourcePages,
         trip_fields: trip_fields,
         consignments: consignments,
-        total_gross_weight_mt: calcWt > 0 ? Number(calcWt.toFixed(3)) : 0.0,
+        total_gross_weight_mt: calcWt > 0 ? Number(calcWt.toFixed(4)) : 0.0,
         total_packages: calcPkgs,
         total_freight_rs: dossier.truck_total_freight_rs || 0.0,
         total_value_rs: dossier.truck_total_value_rs || 0.0,

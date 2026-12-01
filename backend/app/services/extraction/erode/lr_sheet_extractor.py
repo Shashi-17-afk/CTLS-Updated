@@ -46,11 +46,13 @@ class ErodeLRSheetExtractor:
         "MORBI", "VAPI", "SECUNDERABAD", "VIJAYAWADA", "VISAKHAPATNAM", "KOCHI", "CALICUT", "THRISSUR", "KANNUR"
     ]
 
-    OWNER_NAME_REGEX = re.compile(r"owner\s*name[\s:]*([A-Za-z\s.]+?)(?=\s+owner|\s+driver|\n|$)", re.IGNORECASE)
+    OWNER_NAME_REGEX = re.compile(r"owner\s*name[\s:]*([A-Za-z.\s]+?)(?=\s+owner|\s+driver|\n|$)", re.IGNORECASE)
+    OWNER_ADDR_REGEX = re.compile(r"owner\s*address[\s:]*([A-Za-z0-9.,/\s-]+?)(?=\s+owner\s*phone|\s+driver|\n|$)", re.IGNORECASE)
     OWNER_PHONE_REGEX = re.compile(r"owner\s*phone\s*(?:no)?[\s.:]*(\d{5}\s*\d{5}|\d{10})", re.IGNORECASE)
-    DRIVER_NAME_REGEX = re.compile(r"driver\s*name[\s:]*([A-Za-z\s.]+?)(?=\s+driver|\s+dl|\n|$)", re.IGNORECASE)
+    DRIVER_NAME_REGEX = re.compile(r"driver\s*name[\s:]*([A-Za-z.\s]+?)(?=\s+driver|\s+dl|\n|$)", re.IGNORECASE)
+    DRIVER_ADDR_REGEX = re.compile(r"driver\s*address[\s:]*([A-Za-z0-9.,/\s-]+?)(?=\s+driver\s*phone|\s+dl|\n|$)", re.IGNORECASE)
     DRIVER_PHONE_REGEX = re.compile(r"driver\s*phone\s*(?:no)?[\s.:]*(\d{5}\s*\d{5}|\d{10})", re.IGNORECASE)
-    DL_NO_REGEX = re.compile(r"dl\s*no[\s:]*([a-z0-9\s/-]+?)(?=\s+\d|\n|$)", re.IGNORECASE)
+    DL_NO_REGEX = re.compile(r"dl\.?\s*no\.?[\s:]*([A-Za-z0-9/\-\s]{3,20}?)(?=\s+(?:lr|date|party|weight)|\n|$)", re.IGNORECASE)
 
     @classmethod
     def _detect_sideways_rotation(cls, ocr_lines: list) -> Optional[int]:
@@ -187,10 +189,39 @@ class ErodeLRSheetExtractor:
         dest = cls._extract_dest(text)
 
         owner_name = cls._match_first(cls.OWNER_NAME_REGEX, text)
+        owner_address = cls._match_first(cls.OWNER_ADDR_REGEX, text)
         owner_phone = cls._match_first(cls.OWNER_PHONE_REGEX, text)
         driver_name = cls._match_first(cls.DRIVER_NAME_REGEX, text)
+        driver_address = cls._match_first(cls.DRIVER_ADDR_REGEX, text)
         driver_phone = cls._match_first(cls.DRIVER_PHONE_REGEX, text)
         dl_no = cls._match_first(cls.DL_NO_REGEX, text)
+
+        def _clean_addr(val: Optional[str]) -> Optional[str]:
+            if not val:
+                return None
+            v = re.sub(r"^(?:owner|driver)?\s*address\s*[:.]*\s*", "", str(val), flags=re.I).strip()
+            v = re.sub(r"\b(?:owner|driver)\s*(?:name|phone|address)\b[:.]*", "", v, flags=re.I).strip()
+            v = re.sub(r"[^A-Za-z0-9.,/\s-]+", " ", v).strip(" .,/-")
+            if not v or len(v) < 2:
+                return None
+            up = re.sub(r"\s+", " ", v.upper())
+            compact = re.sub(r"[\s/\-.]+", "", up)
+            # Never emit purely numeric/invoice strings, license plates, or table headers into Owner/Driver Address
+            if compact.isdigit() or not re.search(r"[A-Za-z]{2,}", v):
+                return None
+            if re.match(r"^[A-Z0-9]{1,3}\d{1,2}[A-Z0-9]{1,3}\d{3,4}$", compact):
+                return None
+            if any(
+                k in compact
+                for k in (
+                    "DRIVERNAME", "OWNERNAME", "DRIVERPHONE", "OWNERPHONE", "DLNO",
+                    "VEHICLENO", "TRUCKNO", "WEIGHTINKGS", "BUNDLES", "REELS", "NOOF",
+                )
+            ):
+                return None
+            if any(up == d or up.startswith(d + " ") for d in ("OWNER", "DRIVER", "ORIVER", "PHONE", "DL NO", "NAME", "LR", "PARTY")):
+                return None
+            return up.title() if up.isupper() and len(up) > 3 else re.sub(r"\s+", " ", v)
 
         # Sanitize names against printed form labels
         def _clean_person_name(val: Optional[str]) -> Optional[str]:
@@ -198,23 +229,55 @@ class ErodeLRSheetExtractor:
                 return None
             val_clean = re.sub(r"[^A-Za-z\s.]+", " ", val).strip()
             # Strip label prefixes if captured: "Driver Name :", "Driver:", "Owner Name:"
-            val_clean = re.sub(r"^(?:driver|owner|name|address)\s*[:.]*\s*", "", val_clean, flags=re.IGNORECASE).strip()
+            val_clean = re.sub(r"^(?:driver|oriver|owner|name|address)\s*[:.]*\s*", "", val_clean, flags=re.IGNORECASE).strip()
             val_upper = val_clean.upper()
             disallowed = (
                 "WEIGHT IN KGS", "WEIGHT IN", "TRUCK NO", "PALLIPALAYAM", "SALEM",
-                "OWNER", "DRIVER", "DL NO", "PHONE", "DATE", "SIGNATURE",
+                "OWNER", "DRIVER", "ORIVER", "DL NO", "PHONE", "DATE", "SIGNATURE",
                 "SESHASAYEE", "SPB", "ERODE", "UNKNOWN", "TOTAL", "AGREEMENT", "NAME", "ADDRESS",
-                "LR", "L.R", "LR.", "LR NO", "LR. NO", "PARTY", "INVOICE", "PACKAGES", "BUNDLES"
+                "LR", "L.R", "LR.", "LR NO", "LR. NO", "PARTY", "INVOICE", "PACKAGES", "BUNDLES", "REELS", "BOXES",
             )
-            if any(val_upper.startswith(d) or val_upper == d for d in disallowed):
+            if any(val_upper.startswith(d) or val_upper == d or "PHONE" in val_upper or "NOOF" in val_upper.replace(" ", "") for d in disallowed):
+                return None
+            if any(w in val_upper for w in ("MARKETING", "TRADING", "AGENCIES", "INDUSTRIES", "ENTERPRISES", "CORPORATION")):
+                return None
+            # Glued single token >= 16 characters is almost always a leaked customer/header line
+            if " " not in val_clean and len(val_clean) >= 16:
                 return None
             if len(val_clean) < 3 or not re.search(r"[A-Za-z]{2,}", val_clean):
                 return None
             return val_clean
 
-        # Targeted 2D Header Metadata extraction on upright page
+        # Targeted 2D Header Metadata extraction anchored by label Y coordinates on upright page
         if ocr_lines and page_image:
             img_w, img_h = page_image.size
+            owner_row_y: Optional[float] = None
+            driver_row_y: Optional[float] = None
+            table_hdr_y: Optional[float] = None
+            for it in ocr_lines:
+                tl = getattr(it, "text", "").lower()
+                box = getattr(it, "box", [])
+                if not box:
+                    continue
+                ym = sum(p[1] for p in box) / 4.0
+                if ym < img_h * 0.55:
+                    if re.search(r"owner\s*(?:name|address|phone|number)", tl):
+                        owner_row_y = ym if owner_row_y is None else (owner_row_y + ym) / 2.0
+                    elif re.search(r"driver\s*(?:name|address|phone|number)|dl\.?\s*no", tl):
+                        driver_row_y = ym if driver_row_y is None else (driver_row_y + ym) / 2.0
+                    elif re.search(r"\blr\.?\s*no\.?\b|\bparty\s*name\b", tl):
+                        table_hdr_y = ym if table_hdr_y is None else min(table_hdr_y, ym)
+
+            own_lo = (owner_row_y - 0.032 * img_h) if owner_row_y is not None else (0.18 * img_h)
+            own_hi = (owner_row_y + 0.032 * img_h) if owner_row_y is not None else (0.265 * img_h)
+            drv_lo = (driver_row_y - 0.032 * img_h) if driver_row_y is not None else (0.265 * img_h)
+            drv_hi = (driver_row_y + 0.032 * img_h) if driver_row_y is not None else (0.325 * img_h)
+            if driver_row_y is not None and owner_row_y is not None and driver_row_y > owner_row_y:
+                own_hi = min(own_hi, (owner_row_y + driver_row_y) / 2.0)
+                drv_lo = max(drv_lo, own_hi)
+            if table_hdr_y is not None:
+                drv_hi = min(drv_hi, table_hdr_y - 6.0)
+
             for it in ocr_lines:
                 t = getattr(it, "text", "").strip()
                 box = getattr(it, "box", [])
@@ -230,56 +293,78 @@ class ErodeLRSheetExtractor:
                     if cand_on:
                         owner_name = cand_on
 
+                m_oa = re.search(r"owner\s*address\s*[:.]*\s*([A-Za-z0-9.,/\s-]+)", t, re.I)
+                if m_oa and not owner_address:
+                    cand_oa = _clean_addr(m_oa.group(1))
+                    if cand_oa:
+                        owner_address = cand_oa
+
                 m_dn = re.search(r"driver\s*name\s*[:.]*\s*([A-Za-z\s.]+)", t, re.I)
                 if m_dn and not driver_name:
                     cand_dn = _clean_person_name(m_dn.group(1))
                     if cand_dn:
                         driver_name = cand_dn
 
-                m_op = re.search(r"owner\s*phone\s*(?:no)?[\s.:]*([0-9\s/SsbGBONPoIl\-]{6,15})", t, re.I)
+                m_da = re.search(r"driver\s*address\s*[:.]*\s*([A-Za-z0-9.,/\s-]+)", t, re.I)
+                if m_da and not driver_address:
+                    cand_da = _clean_addr(m_da.group(1))
+                    if cand_da:
+                        driver_address = cand_da
+
+                m_op = re.search(r"owner\s*(?:phone(?:\s*no)?|number|ph\.?)\s*[:.]*\s*([0-9\s/SsbGBONPoIl\-]{6,16})", t, re.I)
                 if m_op and not owner_phone:
                     ph = cls._clean_phone_number(m_op.group(1))
                     if ph:
                         owner_phone = ph
 
-                m_dp = re.search(r"driver\s*phone\s*(?:no)?[\s.:]*([0-9\s/SsbGBONPoIl\-]{6,15})", t, re.I)
+                m_dp = re.search(r"driver\s*(?:phone(?:\s*no)?|number|ph\.?)\s*[:.]*\s*([0-9\s/SsbGBONPoIl\-]{6,16})", t, re.I)
                 if m_dp and not driver_phone:
                     ph = cls._clean_phone_number(m_dp.group(1))
                     if ph:
                         driver_phone = ph
 
-                m_dl = re.search(r"dl\.?\s*no\.?[\s.:]*([A-Za-z0-9/\-]+)", t, re.I)
+                m_dl = re.search(r"dl\.?\s*no\.?[\s.:]*([A-Za-z0-9/\-\s]{3,20})", t, re.I)
                 if m_dl and not dl_no:
                     cand_dl = m_dl.group(1).strip()
-                    if len(cand_dl) >= 3 and not any(k in cand_dl.lower() for k in ["driver", "phone", "name", "address", "lr"]):
+                    if len(cand_dl) >= 3 and not any(k in cand_dl.lower() for k in ["driver", "phone", "number", "name", "address", "lr"]):
                         dl_no = cand_dl
 
-                # 2. Spatial bounding box parsing (Owner Row strictly 0.18 - 0.265 * img_h)
-                if 0.18 * img_h <= ym < 0.265 * img_h:
-                    if "phone" in t.lower() or xm > 0.60 * img_w:
+                # 2. Label-anchored Owner Row parsing
+                if own_lo <= ym < own_hi:
+                    if any(k in t.lower() for k in ["phone", "number"]) or xm > 0.60 * img_w:
                         ph = cls._clean_phone_number(t)
                         if ph and not owner_phone:
                             owner_phone = ph
+                    elif 0.35 * img_w < xm <= 0.60 * img_w:
+                        if not any(k in t.lower() for k in ["owner", "address", "phone", "number", "date", "truck"]):
+                            cand_oa = _clean_addr(t)
+                            if cand_oa and not owner_address:
+                                owner_address = cand_oa
                     elif 0.12 * img_w <= xm <= 0.35 * img_w:
-                        if not any(k in t.lower() for k in ["owner", "name", "address", "pallipalayam", "phone", "date", "truck"]):
+                        if not any(k in t.lower() for k in ["owner", "name", "address", "pallipalayam", "phone", "number", "date", "truck"]):
                             cleaned_o = _clean_person_name(t)
                             if cleaned_o and not owner_name:
                                 owner_name = cleaned_o
 
-                # Driver Row strictly 0.265 - 0.325 * img_h (table headers start >= 0.33 * img_h)
-                elif 0.265 * img_h <= ym < 0.325 * img_h:
+                # 3. Label-anchored Driver Row parsing (strictly above table header)
+                elif drv_lo <= ym < drv_hi:
                     if "dl" in t.lower() or xm > 0.84 * img_w:
-                        m_dl_sp = re.search(r"(?:dl\.?\s*no\.?[\s:]*)?([A-Za-z0-9/\-]+)", t, re.I)
-                        if m_dl_sp and not any(k in t.lower() for k in ["driver", "phone", "name", "address", "lr", "party"]):
+                        m_dl_sp = re.search(r"(?:dl\.?\s*no\.?[\s:]*)?([A-Za-z0-9/\-\s]{3,20})", t, re.I)
+                        if m_dl_sp and not any(k in t.lower() for k in ["driver", "phone", "number", "name", "address", "lr", "party"]):
                             cand_dl = m_dl_sp.group(1).strip()
                             if len(cand_dl) >= 3 and not dl_no:
                                 dl_no = cand_dl
-                    elif "phone" in t.lower() or (0.62 * img_w <= xm <= 0.84 * img_w):
+                    elif any(k in t.lower() for k in ["phone", "number"]) or (0.62 * img_w <= xm <= 0.84 * img_w):
                         ph = cls._clean_phone_number(t)
                         if ph and not driver_phone:
                             driver_phone = ph
+                    elif 0.35 * img_w < xm < 0.62 * img_w:
+                        if not any(k in t.lower() for k in ["driver", "address", "phone", "number", "date", "lr", "party"]):
+                            cand_da = _clean_addr(t)
+                            if cand_da and not driver_address:
+                                driver_address = cand_da
                     elif 0.12 * img_w <= xm <= 0.35 * img_w:
-                        if not any(k in t.lower() for k in ["driver", "name", "address", "pallipalayam", "phone", "date", "lr", "party", "truck"]):
+                        if not any(k in t.lower() for k in ["driver", "name", "address", "pallipalayam", "phone", "number", "date", "lr", "party", "truck"]):
                             cleaned_d = _clean_person_name(t)
                             if cleaned_d and not driver_name:
                                 driver_name = cleaned_d
@@ -290,7 +375,9 @@ class ErodeLRSheetExtractor:
             owner_phone = cls._clean_phone_number(owner_phone)
 
         owner_name = _clean_person_name(owner_name)
+        owner_address = _clean_addr(owner_address)
         driver_name = _clean_person_name(driver_name)
+        driver_address = _clean_addr(driver_address)
 
         rows = []
         if ocr_lines:
@@ -395,8 +482,10 @@ class ErodeLRSheetExtractor:
             date=date_str,
             destination=dest,
             owner_name=owner_name,
+            owner_address=owner_address,
             owner_phone=owner_phone,
             driver_name=driver_name,
+            driver_address=driver_address,
             driver_phone=driver_phone,
             driver_license=dl_no,
             rows=rows,
@@ -506,13 +595,17 @@ class ErodeLRSheetExtractor:
         # 2. Slashed token recovery near LR labels (e.g. '30/02' -> '30102', '30/03' -> '30103')
         # Slashes often represent a faint vertical stroke '1' in handwritten LR numbers
         for line in text.splitlines():
-            if re.search(r"(?:date|dat|dte|dt)", line, re.I):
+            if re.search(r"(?:date|dat|dte|dt|dl\.?\s*no|licen[cs]e)", line, re.I):
                 continue
             for m_slash in re.finditer(r"\b([1-9]\d)[/|\\]0*(\d{1,2})\b", line):
+                # Skip if part of a full dd/mm/yyyy date
+                trailing = line[m_slash.end():m_slash.end() + 5]
+                if re.match(r"^\s*[/|\\-]\s*\d{2,4}", trailing):
+                    continue
                 prefix = m_slash.group(1)
                 suffix = m_slash.group(2)
-                # Skip dates (e.g. 24, 28, 29, 31)
-                if prefix in ("24", "28", "29", "31"):
+                # Skip common dd/mm pairs when prefix is a day and suffix is a month with explicit slash/dash context
+                if int(prefix) <= 31 and int(suffix) <= 12 and int(prefix) in (24, 28, 29, 31):
                     continue
                 repaired = f"{prefix}1{suffix.zfill(2)}"
                 cand, is_valid, _ = normalize_and_validate_lr(
@@ -523,11 +616,14 @@ class ErodeLRSheetExtractor:
                 if is_valid and cand:
                     return cand
 
+        # Reject any 5-digit suffix of 10-digit SPB invoice numbers present on this sheet (e.g. '19993' from '1265019993')
+        invoice_tails_5 = {inv[-5:] for inv in re.findall(r"12\d{8}", text)}
+
         # Helper to ensure candidate is genuinely standalone 5-digit LR and not part of phone/invoice/date
         def _is_clean_lr(cand_str: str, surrounding_text: str) -> bool:
             if not cand_str or not cand_str.isdigit() or len(cand_str) != 5:
                 return False
-            if cand_str.startswith("0") or cand_str in ("63801", "63802", "63807", "63808"):
+            if cand_str.startswith("0") or cand_str in ("63801", "63802", "63807", "63808") or cand_str in invoice_tails_5:
                 return False
             if any(k in surrounding_text.lower() for k in ["phone", "mobile", "cell", "ph", "inv", "date", "eway", "gst", "irn", "driver", "owner"]):
                 return False
@@ -643,6 +739,13 @@ class ErodeLRSheetExtractor:
 
         table_items.sort(key=lambda x: x[0])
 
+        # Reject 5-digit tails of 10-digit SPB invoice numbers present on this sheet (e.g. '19993' from '1265019993')
+        page_inv_tails_5 = {
+            inv[-5:]
+            for _, it_inv in table_items
+            for inv in re.findall(r"12\d{8}", getattr(it_inv, "text", ""))
+        }
+
         # Identify LR number anchors in left column (x_min / page_w < 0.28 and x_mid / page_w < 0.35)
         # Genuine LR numbers in any 5-digit series (e.g. 30xxx, 29xxx) without artificial restrictions
         lr_anchors = []
@@ -705,6 +808,8 @@ class ErodeLRSheetExtractor:
                     continue
                 # Client Item 6: Exactly 5 digits, no leading zero (019406 -> 19406)
                 clean_norm = clean.lstrip("0")
+                if clean_norm in page_inv_tails_5:
+                    continue
                 if len(clean_norm) == 4 and clean_norm.startswith(("30", "34", "36", "37")):
                     repaired_4 = f"{clean_norm[:2]}0{clean_norm[2:]}"
                     lr_anchors.append((y_mid, repaired_4, raw_cand, conf_val, box, it, True))
@@ -920,25 +1025,46 @@ class ErodeLRSheetExtractor:
         elif all_inv_matches:
             raw_inv = ", ".join(all_inv_matches)
 
-        # 2. Package extraction
-        pack_match = cls.PACKAGES_PATTERN.search(full_block_text)
-        pack_count = int(pack_match.group(1)) if pack_match else None
-        pack_type = pack_match.group(2).lower() if pack_match else "bundles"
-
-        if not pack_count:
-            # Check for abbreviations like "72 bdl", "53 bcy", "32 bcy"
-            m_abbrev = re.search(r"\b(\d{1,4})\s*(?:bdl|bcy|bc|bundles?|reels?|boxes?|bales?|nos?)\b", full_block_text, re.I)
-            if m_abbrev:
-                pack_count = int(m_abbrev.group(1))
+        # 2. Package extraction (supports single or mixed units like "190 copier boxes + 254 bundles")
+        all_packs = list(
+            re.finditer(
+                r"\(?(\d{1,4})\)?\s*(copier\s*box(?:es)?|reels?|bundles?|bales?|box(?:es)?|notebooks?|bdl|bcy|bc)\b",
+                full_block_text,
+                re.IGNORECASE,
+            )
+        )
+        pack_count = None
+        pack_type = "Bundles"
+        if all_packs:
+            pack_count = sum(int(m.group(1)) for m in all_packs)
+            unit_tokens: list[str] = []
+            for m in all_packs:
+                raw_u = m.group(2).lower().strip()
+                if "copier" in raw_u:
+                    u_norm = "Copier boxes"
+                elif raw_u.startswith("box"):
+                    u_norm = "Boxes"
+                elif raw_u.startswith("reel"):
+                    u_norm = "Reels"
+                else:
+                    u_norm = "Bundles"
+                if u_norm not in unit_tokens:
+                    unit_tokens.append(u_norm)
+            if set(unit_tokens) >= {"Boxes", "Bundles"} or set(unit_tokens) >= {"Copier boxes", "Bundles"}:
+                pack_type = "Boxes + Bundles"
+            elif set(unit_tokens) >= {"Reels", "Bundles"}:
+                pack_type = "Reels + Bundles"
             else:
-                # Look for standalone package numbers < 500
-                m_nums = re.findall(r"\b(\d{1,3})\b", full_block_text)
-                for num_s in m_nums:
-                    val = int(num_s)
-                    if 1 <= val <= 500 and num_s not in raw_inv and not re.search(r"^\d{4,}$", num_s):
-                        pack_count = val
-                        break
-        pack_str = f"{pack_count} {pack_type}" if pack_count else "Unspecified"
+                pack_type = unit_tokens[0]
+        else:
+            # Look for standalone package numbers < 500
+            m_nums = re.findall(r"\b(\d{1,3})\b", full_block_text)
+            for num_s in m_nums:
+                val = int(num_s)
+                if 1 <= val <= 500 and num_s not in raw_inv and not re.search(r"^\d{4,}$", num_s):
+                    pack_count = val
+                    break
+        pack_str = f"{pack_count} {pack_type.lower()}" if pack_count else "Unspecified"
 
         # 3. Weight extraction (look for weight in kg, usually the trailing number)
         weight_matches = cls.WEIGHT_PATTERN.findall(full_block_text)

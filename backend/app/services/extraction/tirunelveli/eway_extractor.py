@@ -96,7 +96,7 @@ class EwayBillExtractor:
             text,
             re.IGNORECASE,
         )
-        veh_clean = re.sub(r"\s+", "", veh_match.group(1).upper()) if veh_match else None
+        veh_clean = LRNormalizer.normalize_truck_plate(veh_match.group(1)) if veh_match else None
         veh_field = (
             ExtractedField[str](
                 value=veh_clean,

@@ -456,39 +456,35 @@ def test_tms_excel_partitioning_and_formatting():
     ws_direct = wb["Direct Booking"]
     ws_group = wb["Group Booking"]
 
-    # 1. Direct sheet verification
-    # Header Col 29 is Booking Type
-    assert ws_direct.cell(row=5, column=29).value == "Booking Type"
-    # Row 6 has TN01AA1111, "Direct", and compressed invoice range 1250510479-480
-    assert ws_direct.cell(row=6, column=18).value == "TN01AA1111"
-    assert ws_direct.cell(row=6, column=29).value == "Direct"
-    assert ws_direct.cell(row=6, column=15).value == "1250510479-480"
-    # Row 7 on Direct is empty (no group trucks here)
-    assert ws_direct.cell(row=7, column=18).value in (None, "")
+    # 1. Direct sheet verification (Row 1 = Headers, Row 2 = Data)
+    assert ws_direct.cell(row=1, column=1).value == "Booking Type"
+    assert ws_direct.cell(row=2, column=1).value == "Direct"
+    assert ws_direct.cell(row=2, column=2).value == "TN01AA1111"
+    assert ws_direct.cell(row=2, column=10).value == "1250510479-480"
+    # Row 3 on Direct is empty (no more direct trucks here)
+    assert ws_direct.cell(row=3, column=2).value in (None, "")
 
     # 2. Group sheet verification
-    # Header Col 73 is Booking Type
-    assert ws_group.cell(row=5, column=73).value == "Booking Type"
+    assert ws_group.cell(row=1, column=1).value == "Booking Type"
 
-    # Truck 2 has 2 consignments: rows 6 and 7
-    # Col 23 is license_plate (must repeat on every row!)
-    assert ws_group.cell(row=6, column=23).value == "TN02BB2222"
-    assert ws_group.cell(row=6, column=73).value == "Group"
-    # Consignment 2A has compressed invoice range 2250501854-56
-    assert ws_group.cell(row=6, column=43).value == "2250501854-56"
-    assert ws_group.cell(row=7, column=23).value == "TN02BB2222"
-    assert ws_group.cell(row=7, column=73).value == "Group"
+    # Truck 2 has 2 consignments: rows 2 and 3
+    assert ws_group.cell(row=2, column=1).value == "Group"
+    assert ws_group.cell(row=2, column=2).value == "TN02BB2222"
+    assert ws_group.cell(row=2, column=10).value == "2250501854-56"
+    assert ws_group.cell(row=3, column=1).value == "Group"
+    assert ws_group.cell(row=3, column=2).value == "TN02BB2222"
 
-    # Row 8 MUST BE BLANK (separator row between Truck 2 and Truck 3)
-    assert ws_group.cell(row=8, column=23).value in (None, "")
-    assert ws_group.cell(row=8, column=73).value in (None, "")
+    # Rows 4, 5, 6 MUST BE BLANK (3 separator rows between Truck 2 and Truck 3)
+    for sep_r in (4, 5, 6):
+        assert ws_group.cell(row=sep_r, column=1).value in (None, "")
+        assert ws_group.cell(row=sep_r, column=2).value in (None, "")
 
-    # Truck 3 consignment is on row 9
-    assert ws_group.cell(row=9, column=23).value == "TN03CC3333"
-    assert ws_group.cell(row=9, column=73).value == "Group"
+    # Truck 3 consignment is on row 7
+    assert ws_group.cell(row=7, column=1).value == "Group"
+    assert ws_group.cell(row=7, column=2).value == "TN03CC3333"
 
     # Direct truck TN01AA1111 must NEVER appear on Group sheet
-    group_plates = [ws_group.cell(row=r, column=23).value for r in range(6, 15)]
+    group_plates = [ws_group.cell(row=r, column=2).value for r in range(2, 12)]
     assert "TN01AA1111" not in group_plates
 
 
@@ -764,27 +760,27 @@ def test_supported_lr_readings_and_unresolved_lr_highlight():
     ws_direct = wb["Direct Booking"]
     ws_group = wb["Group Booking"]
 
-    # Direct sheet: Col 14 LR #
-    cell_direct_lr = ws_direct.cell(row=6, column=14)
+    # Direct sheet: Row 2, Col 3 LR No
+    cell_direct_lr = ws_direct.cell(row=2, column=3)
     assert cell_direct_lr.value is not None and str(cell_direct_lr.value) != "", "Direct LR must NEVER be empty"
     assert cell_direct_lr.value == "CHECK LR"  # No document evidence supports a numeric guess.
     assert cell_direct_lr.fill.start_color.rgb == "00FFFF99" or cell_direct_lr.fill.start_color.rgb == "FFFF99"
     assert cell_direct_lr.comment is not None
     assert "check LR number" in cell_direct_lr.comment.text
 
-    # Group sheet: Col 38 LR Number, Col 39 LR Remarks
-    # Row 6: 30084 (confirmed)
-    cell_grp1_lr = ws_group.cell(row=6, column=38)
+    # Group sheet: Col 3 LR No, Col 26 Notes
+    # Row 2: 30084 (confirmed)
+    cell_grp1_lr = ws_group.cell(row=2, column=3)
     assert str(cell_grp1_lr.value) == "30084"
-    # Row 7: 30085 (suggested consecutive)
-    cell_grp2_lr = ws_group.cell(row=7, column=38)
-    cell_grp2_rem = ws_group.cell(row=7, column=39)
+    # Row 3: 30085 (suggested consecutive)
+    cell_grp2_lr = ws_group.cell(row=3, column=3)
+    cell_grp2_rem = ws_group.cell(row=3, column=26)
     assert cell_grp2_lr.value is not None and str(cell_grp2_lr.value) != "", "Group LR must NEVER be empty"
     assert str(cell_grp2_lr.value) == "30085", f"Expected consecutive 30085, got {cell_grp2_lr.value}"
     assert cell_grp2_lr.fill.start_color.rgb == "00FFFF99" or cell_grp2_lr.fill.start_color.rgb == "FFFF99"
     assert cell_grp2_lr.comment is not None
     assert "check LR number" in cell_grp2_lr.comment.text
-    assert str(cell_grp2_rem.value) == "check LR number"
+    assert "check LR number" in str(cell_grp2_rem.value)
 
 
 

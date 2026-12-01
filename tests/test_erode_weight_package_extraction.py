@@ -40,7 +40,7 @@ def test_final_total_selection_over_godown_subtotals():
     assert sheet.total_gross_weight_kg == 18769.9
     assert sheet.total_net_weight_kg == 18530.4
     assert sheet.no_of_invoices == 15
-    assert sheet.package_unit == "bundles"
+    assert sheet.package_unit == "Bundles"
 
 
 def test_package_extraction_not_from_weight_or_freight():
@@ -70,7 +70,7 @@ def test_ocr_split_rows_handling():
     assert sheet.total_bundles == 60
     assert sheet.total_gross_weight_kg == 26694.0
     assert sheet.total_net_weight_kg == 26694.0
-    assert sheet.package_unit == "reels"
+    assert sheet.package_unit == "Reels"
 
 
 def test_package_units_bundles_vs_reels_distinction():
@@ -79,13 +79,13 @@ def test_package_units_bundles_vs_reels_distinction():
     text_bundles = "Total 465 25695.2 25927.7"
     sheet_b = ErodeDespatchExtractor.extract(text_bundles, page_number=11)
     assert sheet_b.total_bundles == 465
-    assert sheet_b.package_unit == "bundles"
+    assert sheet_b.package_unit == "Bundles"
 
     # High weight per package (~389 kg) -> reels
     text_reels = "Total 38 14797.0 14797.0"
     sheet_r = ErodeDespatchExtractor.extract(text_reels, page_number=7)
     assert sheet_r.total_bundles == 38
-    assert sheet_r.package_unit == "reels"
+    assert sheet_r.package_unit == "Reels"
 
 
 def test_deskew_coordinate_order_and_shearing_prevention():

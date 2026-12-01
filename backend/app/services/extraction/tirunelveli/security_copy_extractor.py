@@ -7,6 +7,7 @@ from backend.app.schemas.extraction import (
     SecurityCopyData,
     SecurityCopyItem,
 )
+from backend.app.services.extraction.tirunelveli.lr_normalizer import LRNormalizer
 
 
 class SecurityCopyExtractor:
@@ -39,7 +40,7 @@ class SecurityCopyExtractor:
             re.IGNORECASE,
         )
         lorry_clean = (
-            re.sub(r"\s+", "", lorry_match.group(1).upper())
+            LRNormalizer.normalize_truck_plate(lorry_match.group(1))
             if lorry_match
             else "UNKNOWN_LORRY"
         )
@@ -88,13 +89,61 @@ class SecurityCopyExtractor:
             except (ValueError, IndexError):
                 continue
 
+        if not line_items and bounding_boxes:
+            # Spatial extraction for multi-box scanned Security Copy tables
+            inv_boxes = []
+            for it in bounding_boxes:
+                m_i = re.search(r"\b([12]\d{9})\b", it.text)
+                if m_i and it.box:
+                    ym = sum(p[1] for p in it.box) / 4.0
+                    inv_boxes.append((ym, m_i.group(1)))
+            inv_boxes.sort(key=lambda x: x[0])
+            for idx, (iy, inv_no) in enumerate(inv_boxes):
+                row_items = [
+                    it for it in bounding_boxes
+                    if it.box and abs((sum(p[1] for p in it.box) / 4.0) - iy) < 28.0
+                ]
+                wt_v = 0.0
+                pk_v = 0
+                val_v = 0.0
+                for ri in sorted(row_items, key=lambda b: sum(p[0] for p in b.box) / 4.0):
+                    tx = ri.text.strip()
+                    xm_rel = sum(p[0] for p in ri.box) / 4.0
+                    if re.fullmatch(r"[\d,]+\.\d{2}", tx):
+                        wt_v = float(tx.replace(",", ""))
+                    elif re.fullmatch(r"\d{1,4}", tx) and pk_v == 0 and idx + 1 >= 0:
+                        cand_n = int(tx)
+                        if 0 < cand_n < 2000 and xm_rel > 500:
+                            pk_v = cand_n
+                    elif re.fullmatch(r"\d{5,8}", tx) and val_v == 0.0:
+                        val_v = float(tx)
+                line_items.append(
+                    SecurityCopyItem(
+                        item_index=idx + 1,
+                        invoice_number=inv_no,
+                        net_weight_kg=wt_v,
+                        packages=pk_v,
+                        value_rs=val_v,
+                        customer_name="",
+                        destination="",
+                    )
+                )
+
         # 4. Totals (packages, net weight, value)
         tot_pkg_match = re.search(
-            r"(?:total\s*(?:bundles|packages|reels)?[:\s]*|bundles\s*total[:\s]*)(\d+)",
+            r"(?:total\s*(?:bundles|packages|reels)[:\s]*|bundles\s*total[:\s]*|(?:\(|total\s*[:\s]*)\s*(?:\d+\.\d+\s+)?)(\d{1,4})\s*(?:\)|BD|RL|BX)\b",
             text,
             re.IGNORECASE,
         )
+        if not tot_pkg_match:
+            tot_pkg_match = re.search(
+                r"(?:total\s*(?:bundles|packages|reels)|bundles\s*total)[:\s]*(\d+)(?!\.\d)",
+                text,
+                re.IGNORECASE,
+            )
         total_pkg = int(tot_pkg_match.group(1)) if tot_pkg_match else sum(it.packages for it in line_items)
+        if total_pkg > 5000 and line_items and sum(it.packages for it in line_items) > 0:
+            total_pkg = sum(it.packages for it in line_items)
         pkg_field = ExtractedField[int](
             value=total_pkg,
             raw_text=tot_pkg_match.group(0) if tot_pkg_match else str(total_pkg),

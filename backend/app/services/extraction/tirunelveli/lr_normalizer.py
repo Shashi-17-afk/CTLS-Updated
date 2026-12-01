@@ -50,3 +50,25 @@ class LRNormalizer:
         Returns True if their normalized values match, ignoring leading zeros.
         """
         return lr_a.normalized_value == lr_b.normalized_value
+
+    @staticmethod
+    def normalize_truck_plate(raw_plate: str) -> str:
+        """Normalizes Indian vehicle plate OCR glitches (e.g. 'IN28AR4827' -> 'TN28AR4827')."""
+        cleaned = re.sub(r"\s+", "", str(raw_plate).upper())
+        # Common Indian state-code OCR confusion where 'T' is read as 'I'/'1'/'L'
+        cleaned = re.sub(r"^[I1L]N(\d)", r"TN\1", cleaned)
+        cleaned = re.sub(r"^[I1L]A(\d)", r"KA\1", cleaned)
+        return cleaned
+
+    @staticmethod
+    def mask_non_lr_numbers(text: str) -> str:
+        """Masks PIN codes and telephone numbers so fallback LR regexes never confuse them."""
+        masked = re.sub(
+            r"(?:ph|phone|mob|tel|fax|mobile|cell|chennai|tirunelveli|coimbatore|bengaluru|bangalore|madurai|erode|salem|kalapatti|kalapatty)[^\n\r\d]{0,12}[\d\-\s()]{5,14}",
+            " ",
+            text,
+            flags=re.IGNORECASE,
+        )
+        # Mask hyphenated 6-digit Indian PIN codes (e.g., '-641014', '- 627601')
+        masked = re.sub(r"-\s*[1-8]\d{5}\b", "-PIN", masked)
+        return masked

@@ -82,11 +82,11 @@ def test_despatch_gross_weight_takes_precedence_over_lr_aggregate():
         booking_type=BookingType.DIRECT,
     )
 
-    # Truck total weight must be exactly 19.282 MT (19,282.2 kg), NOT 36.949 MT
-    assert dossier.truck_total_weight_mt == 19.282
+    # Truck total weight must be exactly 19.2822 MT (19,282.2 kg), NOT 36.949 MT
+    assert dossier.truck_total_weight_mt == 19.2822
     c = dossier.reconciled_consignments[0]
     assert c.governing_weight_kg == 19282.2
-    assert c.governing_weight_mt == 19.282
+    assert c.governing_weight_mt == 19.2822
 
     # Raw handwritten LR weight 36,949 kg is preserved in lr_crosscheck_weight_kg
     assert c.lr_crosscheck_weight_kg == 36949.0
@@ -328,11 +328,11 @@ def test_tms_mapping_tn33bk6799():
     assert len(tms_review.trucks) == 1
     t = tms_review.trucks[0]
     assert t.truck_number == "TN33BK6799"
-    assert t.total_gross_weight_mt == 19.282
-    assert t.trip_fields["weight_mt"].value == 19.282
+    assert t.total_gross_weight_mt == 19.2822
+    assert t.trip_fields["weight_mt"].value == 19.2822
     assert t.trip_fields["no_of_packages"].value == 336
     c = t.consignments[0]
-    assert c.fields["weight"].value == 19.282
+    assert c.fields["weight"].value == 19.2822
 
 
 def test_group_booking_weight_not_duplicated_across_consignments():
@@ -372,8 +372,8 @@ def test_group_booking_weight_not_duplicated_across_consignments():
         booking_type=BookingType.GROUP,
     )
 
-    # Truck total must be 14.691 MT
-    assert dossier.truck_total_weight_mt == 14.691
+    # Truck total must be 14.6913 MT
+    assert dossier.truck_total_weight_mt == 14.6913
     # Individual consignments MUST NOT be 14.691 MT; they must be 0.0 (blank in TMS)
     for c in dossier.reconciled_consignments:
         assert c.governing_weight_kg == 0.0
@@ -396,7 +396,7 @@ def test_group_booking_weight_not_duplicated_across_consignments():
     )
     tms_review = TMSMapperService.map_reconciliation_to_tms(reconcile_resp)
     t = tms_review.trucks[0]
-    assert t.trip_fields["weight_mt"].value == 14.691
+    assert t.trip_fields["weight_mt"].value == 14.6913
     # Consignment weights in TMS must be None (blank in Excel cell)
     for c_tms in t.consignments:
         assert c_tms.fields["weight"].value is None

@@ -36,6 +36,10 @@ class ErodeDespatchRow(BaseModel):
         default=None,
         description="Frt Amt printed on the despatch line (0 = party freight, None = missing)",
     )
+    fright_code: Optional[str] = Field(
+        default=None,
+        description="Fright code printed on the despatch line (e.g. '0', '1', '2', '3')",
+    )
     is_genuine_zero_freight: bool = Field(
         default=False,
         description="True if freight was explicitly recorded as 0.0 (party freight)",
@@ -76,6 +80,8 @@ class ErodeDespatchSheet(BaseModel):
     package_unit: str = Field(default="bundles", description="Unit of packaging (bundles or reels)")
     total_net_weight_kg: Optional[float] = Field(default=None, description="Total net weight (NetWt)")
     total_gross_weight_kg: Optional[float] = Field(default=None, description="Total gross weight (GrossWt)")
+    total_freight_rs: Optional[float] = Field(default=None, description="Truck-level Despatch freight total if printed")
+    fright_code: Optional[str] = Field(default=None, description="Truck-level Fright code on Despatch sheet ('0', '1', '2', '3')")
     no_of_invoices: Optional[int] = Field(default=None, description="No of Inv stated in totals")
     self_check_warnings: list[str] = Field(
         default_factory=list,
@@ -132,8 +138,10 @@ class ErodeLRSheet(BaseModel):
     date: Optional[str] = Field(default=None, description="Handwritten date (e.g. 24/01/26)")
     destination: Optional[str] = Field(default=None, description="General trip destination (e.g. Chennai)")
     owner_name: Optional[str] = Field(default=None, description="Owner name")
+    owner_address: Optional[str] = Field(default=None, description="Owner address / place")
     owner_phone: Optional[str] = Field(default=None, description="Owner phone number")
     driver_name: Optional[str] = Field(default=None, description="Driver name")
+    driver_address: Optional[str] = Field(default=None, description="Driver address / place")
     driver_phone: Optional[str] = Field(default=None, description="Driver phone number")
     driver_license: Optional[str] = Field(default=None, description="Driver driving licence (DL No.)")
     rows: list[ErodeLRRow] = Field(default_factory=list, description="LR line items")

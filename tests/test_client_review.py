@@ -56,54 +56,55 @@ def test_review_invoice_examples(raw, expected):
     assert InvoiceRangeCompressor.compress(result.expanded_numbers) == expected
 
 
-@pytest.mark.parametrize('kind,sheet,inv_col,date_col,ewb_col,lr_col', [
-    (BookingType.GROUP,'Group Booking',43,45,40,38),
-    (BookingType.DIRECT,'Direct Booking',15,17,12,14),
+@pytest.mark.parametrize('kind,sheet', [
+    (BookingType.GROUP, 'Group Booking'),
+    (BookingType.DIRECT, 'Direct Booking'),
 ])
-def test_all_invoice_dates_and_ewbs_preserved(kind,sheet,inv_col,date_col,ewb_col,lr_col):
+def test_all_invoice_dates_and_ewbs_preserved(kind, sheet):
     records=[TMSInvoiceRecord(invoice_no='2250501855',invoice_date='2025-06-21',eway_bill='541833371540'),
              TMSInvoiceRecord(invoice_no='2250501854',invoice_date='2025-06-20',eway_bill='501833371506')]
     wb=workbook([truck([consignment(invoices=records)],kind)])
     ws=wb[sheet]
-    assert ws.cell(6,inv_col).value == '2250501854-55'
-    assert ws.cell(6,date_col).value == '20-06-2025, 21-06-2025'
-    assert set(ws.cell(6,ewb_col).value.split(', ')) == {'541833371540','501833371506'}
-    assert ws.cell(6,lr_col).value == '19406'
+    assert ws['J2'].value == '2250501854-55'
+    assert ws['K2'].value == '20-06-2025, 21-06-2025'
+    assert set(ws['L2'].value.split(', ')) == {'541833371540','501833371506'}
+    assert ws['C2'].value == '19406'
     other=wb['Direct Booking' if kind == BookingType.GROUP else 'Group Booking']
-    assert not any(c.value for row in other.iter_rows(min_row=6) for c in row)
+    assert not any(c.value for row in other.iter_rows(min_row=2) for c in row)
 
 
 def test_group_separator_notes_and_uncertain_driver():
     wb=workbook([truck([consignment(notes=['invoice no. corrected'])]),
                  truck([consignment('29738')],plate='TN52L0517')])
     ws=wb['Group Booking']
-    assert ws['W6'].value == 'TN30BD2189'
+    assert ws['B2'].value == 'TN30BD2189'
+    for blank_r in (3, 4, 5):
+        assert all(c.value is None for c in ws[blank_r])
+    assert ws['B6'].value == 'TN52L0517'
     assert all(c.value is None for c in ws[7])
-    assert ws['W8'].value == 'TN52L0517'
-    assert all(c.value is None for c in ws[9])
-    assert 'invoice no. corrected' in ws.cell(6,74).value
-    assert ws['X6'].value is None
-    assert ws['X6'].fill.fgColor.rgb.endswith('FFFF99')
-    assert ws['AS6'].value is None  # never use booking date as invoice date
+    assert 'invoice no. corrected' in ws['Z2'].value
+    assert ws['V2'].value is None
+    assert ws['V2'].fill.fgColor.rgb.endswith('FFFF99')
+    assert ws['K2'].value is None  # never use booking date as invoice date
 
 
 def test_missing_lr_not_fabricated_or_carried_between_trucks():
     wb=workbook([truck([consignment('38528')]),truck([consignment('')],plate='TN52L0517')])
-    assert wb['Group Booking']['AL8'].value == 'CHECK LR'
-    assert wb['Group Booking']['AL8'].comment.text == 'check LR number'
+    assert wb['Group Booking']['C6'].value == 'CHECK LR'
+    assert wb['Group Booking']['C6'].comment.text == 'check LR number'
 
 
 def test_supported_consecutive_suggestion_highlighted():
     ws=workbook([truck([consignment('',notes=['check LR number (suggested consecutive: 38529)'])])])['Group Booking']
-    assert ws['AL6'].value == '38529'
-    assert ws['AL6'].fill.fgColor.rgb.endswith('FFFF99')
+    assert ws['C2'].value == '38529'
+    assert ws['C2'].fill.fgColor.rgb.endswith('FFFF99')
 
 
 def test_unknown_party_does_not_copy_another_lr():
     c=consignment('19407');c.fields.pop('unloading_points')
     ws=workbook([truck([consignment(),c])])['Group Booking']
-    assert ws['R7'].value is None
-    assert 'check unloading points' in ws.cell(7,74).value
+    assert ws['I3'].value is None
+    assert 'check unloading points' in ws['Z3'].value
 
 
 def test_staff_booking_type_required(client):
@@ -149,9 +150,9 @@ def test_manual_invoice_correction_overrides_stale_records():
                      'invoice_date':field('invoice_date','2025-02-01',FieldStatus.USER_ENTERED),
                      'eway_bill':field('eway_bill','222222222222',FieldStatus.USER_ENTERED)})
     ws=workbook([truck([c])])['Group Booking']
-    assert ws['AQ6'].value == '1005'
-    assert ws['AS6'].value == '01-02-2025'
-    assert ws['AN6'].value == '222222222222'
+    assert ws['J2'].value == '1005'
+    assert ws['K2'].value == '01-02-2025'
+    assert ws['L2'].value == '222222222222'
 
 
 def test_weight_discrepancy_highlight_and_freight_preserved():
@@ -159,9 +160,8 @@ def test_weight_discrepancy_highlight_and_freight_preserved():
     t.consignments[0].fields['weight']=field('weight',38.528)
     t.consignments[0].fields['freight_charges']=field('freight_charges',6711)
     ws=workbook([t])['Group Booking']
-    assert 'LR weights do not add up' in ws.cell(6,74).value
-    assert ws['AT6'].value == 6711
-    assert ws['BF6'].value == 6711
+    assert 'LR weights do not add up' in ws['Z2'].value
+    assert ws['Q2'].value == 6711
 
 
 def test_normal_export_rejects_unknown_lr(client):
@@ -172,10 +172,16 @@ def test_normal_export_rejects_unknown_lr(client):
     assert 'five-digit LR' in response.json()['message']
 
 
-def test_export_retains_official_template_column_sets():
-    from backend.app.services.tms.tms_excel_generator import TEMPLATE_PATH
-    template=openpyxl.load_workbook(TEMPLATE_PATH)
+def test_export_retains_unified_column_sets():
+    from backend.app.services.tms.tms_mapper import UNIFIED_TIRUNELVELI_COLUMNS, UNIFIED_ERODE_COLUMNS
     result=workbook([truck([consignment()])])
-    for name, width in [('Direct Booking',28),('Group Booking',72)]:
-        assert [result[name].cell(5,c).value for c in range(1,width+1)] == [template[name].cell(5,c).value for c in range(1,width+1)]
-        assert result[name].cell(5,width+1).value == 'Booking Type'
+    expected_tir = [c[2] for c in UNIFIED_TIRUNELVELI_COLUMNS]
+    expected_erode = [c[2] for c in UNIFIED_ERODE_COLUMNS]
+    for name in ('Group Booking', 'Direct Booking'):
+        assert [result[name].cell(1,c).value for c in range(1, len(expected_tir) + 1)] == expected_tir
+    erode_truck = truck([consignment()]); erode_truck.loading_point = LoadingPoint.ERODE
+    erode_review = TMSReviewResponse(document_id='erode', original_filename='erode.pdf',
+        loading_point=LoadingPoint.ERODE, booking_type=BookingType.GROUP, total_pages_in=1, trucks=[erode_truck])
+    erode_wb = openpyxl.load_workbook(io.BytesIO(TMSExcelExporter.export(erode_review)))
+    for name in ('Group Booking', 'Direct Booking'):
+        assert [erode_wb[name].cell(1,c).value for c in range(1, len(expected_erode) + 1)] == expected_erode

@@ -32,22 +32,23 @@ class LorryReceiptExtractor:
                     return item.box
             return None
 
-        # 1. Printed LR Number (e.g. N° 019427, LR No. 019406, ERD-LR-2026-019427)
+        # 1. Printed LR Number (e.g. N° 019427, N038088, LR No. 019406, ERD-LR-2026-019427)
+        text_lr_safe = LRNormalizer.mask_non_lr_numbers(text)
         lr_match = re.search(
-            r"(?:\blr\s*(?:/\s*consignment)?\s*(?:number|no|#)?\.?[:\s]+|\blorry\s*receipt\s+(?:number|no|#)\.?[:\s]+|\bconsignment\s*(?:note\s+)?(?:number|no|#)\.?[:\s]+|\bN°\s*|\bNo\.\s*(?=\d)|\bNo[:\s]+(?=\d))[\r\n\s]*([A-Za-z0-9/_-]{4,25})\b",
-            text,
+            r"(?:\blr\s*(?:/\s*consignment)?\s*(?:number|no|#)?\.?[:\s]+|\blorry\s*receipt\s+(?:number|no|#)\.?[:\s]+|\bconsignment\s*(?:note\s+)?(?:number|no|#)\.?[:\s]+|\bN[°o0]\.?\s*(?=\d))[\r\n\s]*([A-Za-z0-9/_-]{4,25})\b",
+            text_lr_safe,
             re.IGNORECASE,
         )
         if not lr_match:
-            # Fallback for standalone printed 5-6 digit numbers near header
-            lr_match = re.search(r"\b(0\d{5}|\d{5,6})\b", text)
+            # Fallback for standalone printed 5-6 digit numbers after masking PINs and phone numbers
+            lr_match = re.search(r"\b(0\d{5}|\d{5})\b", text_lr_safe)
 
         lr_field = (
             LRNormalizer.normalize(
                 raw_text=lr_match.group(1),
                 source_page=page_number,
                 confidence=0.96,
-                bounding_box=find_box(r"n[°o\.]|0\d{5}"),
+                bounding_box=find_box(r"n[°o0\.]|0\d{5}"),
             )
             if lr_match
             else LRNormalizer.normalize(
@@ -64,7 +65,7 @@ class LorryReceiptExtractor:
             re.IGNORECASE,
         )
         truck_clean = (
-            re.sub(r"\s+", "", truck_match.group(1).upper())
+            LRNormalizer.normalize_truck_plate(truck_match.group(1))
             if truck_match
             else "UNKNOWN_TRUCK"
         )
