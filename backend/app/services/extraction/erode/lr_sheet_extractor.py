@@ -4,6 +4,7 @@ from typing import Optional
 from PIL import Image
 
 from backend.app.schemas.erode_extraction import ErodeLRRow, ErodeLRSheet
+from backend.app.services.extraction.common_utils import extract_consignor_and_from, repair_lr_by_series
 from backend.app.services.grouping.range_expander import InvoiceRangeExpander
 from backend.app.services.ocr.cropper import LRImageCropper
 from backend.app.services.tms.tms_mapper import normalize_and_validate_lr
@@ -202,9 +203,11 @@ class ErodeLRSheetExtractor:
             v = re.sub(r"^(?:owner|driver)?\s*address\s*[:.]*\s*", "", str(val), flags=re.I).strip()
             v = re.sub(r"\b(?:owner|driver)\s*(?:name|phone|address)\b[:.]*", "", v, flags=re.I).strip()
             v = re.sub(r"[^A-Za-z0-9.,/\s-]+", " ", v).strip(" .,/-")
-            if not v or len(v) < 2:
+            if not v or len(v) < 3:
                 return None
             up = re.sub(r"\s+", " ", v.upper())
+            if up in ("DEG", "REG", "DES", "NIL", "NONE", "UNK"):
+                return None
             compact = re.sub(r"[\s/\-.]+", "", up)
             # Never emit purely numeric/invoice strings, license plates, or table headers into Owner/Driver Address
             if compact.isdigit() or not re.search(r"[A-Za-z]{2,}", v):
@@ -326,7 +329,7 @@ class ErodeLRSheetExtractor:
                 m_dl = re.search(r"dl\.?\s*no\.?[\s.:]*([A-Za-z0-9/\-\s]{3,20})", t, re.I)
                 if m_dl and not dl_no:
                     cand_dl = m_dl.group(1).strip()
-                    if len(cand_dl) >= 3 and not any(k in cand_dl.lower() for k in ["driver", "phone", "number", "name", "address", "lr"]):
+                    if len(cand_dl) >= 3 and re.search(r"\d{2,}", cand_dl) and not any(k in cand_dl.lower() for k in ["driver", "phone", "number", "name", "address", "lr"]):
                         dl_no = cand_dl
 
                 # 2. Label-anchored Owner Row parsing
@@ -352,7 +355,7 @@ class ErodeLRSheetExtractor:
                         m_dl_sp = re.search(r"(?:dl\.?\s*no\.?[\s:]*)?([A-Za-z0-9/\-\s]{3,20})", t, re.I)
                         if m_dl_sp and not any(k in t.lower() for k in ["driver", "phone", "number", "name", "address", "lr", "party"]):
                             cand_dl = m_dl_sp.group(1).strip()
-                            if len(cand_dl) >= 3 and not dl_no:
+                            if len(cand_dl) >= 3 and re.search(r"\d{2,}", cand_dl) and not dl_no:
                                 dl_no = cand_dl
                     elif any(k in t.lower() for k in ["phone", "number"]) or (0.62 * img_w <= xm <= 0.84 * img_w):
                         ph = cls._clean_phone_number(t)
@@ -382,8 +385,10 @@ class ErodeLRSheetExtractor:
         rows = []
         if ocr_lines:
             rows = cls._extract_rows_spatial(ocr_lines, page_image, line_boxes, page_number=page_number)
-        if not rows:
-            rows = cls._extract_rows(text, page_image, line_boxes, page_number=page_number)
+        if not rows or (len(rows) == 1 and not rows[0].invoices and not (rows[0].lr_number and rows[0].lr_number.isdigit() and len(rows[0].lr_number) == 5)):
+            fallback_rows = cls._extract_rows(text, page_image, line_boxes, page_number=page_number)
+            if len(fallback_rows) > len(rows):
+                rows = fallback_rows
         total_packs, total_wt = cls._extract_footer_totals(text)
 
         # Header / Stamp LR extraction for direct LR receipts & sideways pages (Audit Item 1)
@@ -445,11 +450,11 @@ class ErodeLRSheetExtractor:
                         col_lrs.append((box_y, f"{m_sl.group(1)}1{m_sl.group(2).zfill(2)}"))
                         continue
                     c_clean = re.sub(r"[\s/]+", "", cand_t).replace("O", "0").replace("o", "0").replace("b", "6").replace("I", "1").replace("l", "1")
-                    m_5 = re.search(r"\b([23]\d{4})\b", c_clean)
+                    m_5 = re.search(r"\b([1-9]\d{4})\b", c_clean)
                     if m_5:
                         col_lrs.append((box_y, m_5.group(1)))
-                    elif len(c_clean) == 4 and c_clean.startswith(("30", "34", "36", "37")):
-                        col_lrs.append((box_y, f"{c_clean[:2]}0{c_clean[2:]}"))
+                    elif c_clean.isdigit() and len(c_clean) == 4 and c_clean.startswith(("29", "30", "34", "36", "37", "38")):
+                        col_lrs.append((box_y, c_clean))
 
                 if col_lrs:
                     col_lrs.sort(key=lambda x: x[0])
@@ -474,6 +479,47 @@ class ErodeLRSheetExtractor:
             except Exception:
                 pass
 
+        # Reject 4-digit date fragments mistakenly parsed as LR numbers (e.g. '1409' from '2026-09-14')
+        date_fragments: set[str] = set()
+        if date_str:
+            m_ymd = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", date_str)
+            if m_ymd:
+                _, mm_s, dd_s = m_ymd.group(1), m_ymd.group(2), m_ymd.group(3)
+                date_fragments.add(f"{dd_s}{mm_s}")
+                date_fragments.add(f"{mm_s}{dd_s}")
+        for r in rows:
+            if r.lr_number and re.sub(r"\D", "", r.lr_number) in date_fragments:
+                r.raw_lr_text = r.raw_lr_text or r.lr_number
+                r.lr_number = "MISSING_LR"
+                r.needs_review = True
+                r.review_reason = (
+                    f"{r.review_reason}; Date fragment rejected from LR column"
+                    if r.review_reason
+                    else "Date fragment rejected from LR column"
+                )
+
+        # Targeted 2x CLAHE + Adaptive Threshold zoom re-OCR ONLY on flagged/unconfirmed LR boxes
+        if page_image and rows:
+            cls._recover_flagged_lr_rows_with_clahe(
+                page_image=page_image,
+                rows=rows,
+                truck=truck,
+                excluded_tokens=date_fragments,
+            )
+
+        if rows:
+            repaired_lrs = repair_lr_by_series([r.lr_number for r in rows])
+            for idx, (new_lr, changed, note) in enumerate(repaired_lrs):
+                if changed and new_lr:
+                    rows[idx].lr_number = new_lr
+                    rows[idx].needs_review = True
+                    rows[idx].review_reason = (
+                        f"{rows[idx].review_reason}; {note}"
+                        if rows[idx].review_reason
+                        else note
+                    )
+
+        consignor_name, from_place = extract_consignor_and_from(text)
         confidence = 0.95 if rows else 0.40
 
         return ErodeLRSheet(
@@ -481,6 +527,8 @@ class ErodeLRSheetExtractor:
             truck_number=truck,
             date=date_str,
             destination=dest,
+            from_place=from_place,
+            consignor_name=consignor_name,
             owner_name=owner_name,
             owner_address=owner_address,
             owner_phone=owner_phone,
@@ -493,6 +541,117 @@ class ErodeLRSheetExtractor:
             total_weight_kg=total_wt,
             confidence=round(confidence, 4),
         )
+
+    @classmethod
+    def _enhance_lr_crop_variants(cls, crop_img: Image.Image) -> list:
+        """Builds 2x-upscaled CLAHE + sharpened and binary-thresholded numpy arrays for LR crop re-OCR."""
+        import cv2
+        import numpy as np
+
+        gray = np.array(crop_img.convert("L"))
+        zoom = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(zoom)
+        blur = cv2.GaussianBlur(clahe, (0, 0), sigmaX=1.2)
+        sharp = cv2.addWeighted(clahe, 1.5, blur, -0.5, 0)
+        binary = cv2.adaptiveThreshold(
+            clahe, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 10
+        )
+        return [
+            cv2.cvtColor(sharp, cv2.COLOR_GRAY2BGR),
+            cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR),
+        ]
+
+    @classmethod
+    def _recover_flagged_lr_rows_with_clahe(
+        cls,
+        page_image: Image.Image,
+        rows: list[ErodeLRRow],
+        truck: Optional[str] = None,
+        excluded_tokens: Optional[set[str]] = None,
+    ) -> None:
+        """Re-runs high-contrast 2x zoomed OCR strictly on cropped flagged/outlier LR boxes."""
+        from collections import Counter
+
+        valid_5 = [
+            str(r.lr_number).strip()
+            for r in rows
+            if r.lr_number and str(r.lr_number).strip().isdigit() and len(str(r.lr_number).strip()) == 5
+        ]
+        dom_p2 = Counter(v[:2] for v in valid_5).most_common(1)[0][0] if len(valid_5) >= 2 else None
+        excl = set(excluded_tokens or ())
+        if truck:
+            m_tail = re.search(r"(\d{4})$", re.sub(r"\s+", "", truck))
+            if m_tail:
+                excl.add(m_tail.group(1))
+
+        flagged_indices = [
+            idx
+            for idx, r in enumerate(rows)
+            if r.bbox and (
+                not r.lr_number
+                or r.lr_number == "MISSING_LR"
+                or not str(r.lr_number).isdigit()
+                or len(str(r.lr_number)) != 5
+                or (dom_p2 and not str(r.lr_number).startswith(dom_p2))
+            )
+        ]
+        if not flagged_indices:
+            return
+
+        try:
+            from backend.app.services.ocr.factory import get_ocr_engine
+
+            ocr_eng = get_ocr_engine()
+            engine_fn = getattr(ocr_eng, "_engine", None)
+            if engine_fn is None:
+                return
+            img_w, img_h = page_image.size
+            for idx in flagged_indices:
+                r = rows[idx]
+                x1, y1, x2, y2 = r.bbox
+                left = max(0, int(x1 - 24))
+                top = max(0, int(y1 - 14))
+                right = min(img_w, int(max(x2 + 32, img_w * 0.28)))
+                bottom = min(img_h, int(y2 + 16))
+                if right <= left or bottom <= top:
+                    continue
+                crop_img = page_image.crop((left, top, right, bottom))
+                for arr in cls._enhance_lr_crop_variants(crop_img):
+                    out, _ = engine_fn(arr)
+                    recovered = None
+                    for item in (out or []):
+                        if not item or len(item) < 2:
+                            continue
+                        raw_txt = str(item[1]).strip()
+                        c = (
+                            re.sub(r"[\s/]+", "", raw_txt)
+                            .replace("O", "0")
+                            .replace("o", "0")
+                            .replace("I", "1")
+                            .replace("l", "1")
+                            .replace("b", "6")
+                        )
+                        for m_cand in re.findall(r"(?<!\d)([1-9]\d{4})(?!\d)", c):
+                            if m_cand in excl:
+                                continue
+                            if dom_p2 and m_cand.startswith(dom_p2):
+                                recovered = m_cand
+                                break
+                            if not recovered and not dom_p2:
+                                recovered = m_cand
+                        if recovered:
+                            break
+                    if recovered:
+                        r.lr_number = recovered
+                        r.needs_review = True
+                        r.review_reason = (
+                            f"{r.review_reason}; Recovered via 2x CLAHE LR zoom"
+                            if r.review_reason
+                            else "Recovered via 2x CLAHE LR zoom"
+                        )
+                        break
+        except Exception:
+            return
 
     @classmethod
     def _extract_truck(cls, text: str) -> Optional[str]:
@@ -810,9 +969,8 @@ class ErodeLRSheetExtractor:
                 clean_norm = clean.lstrip("0")
                 if clean_norm in page_inv_tails_5:
                     continue
-                if len(clean_norm) == 4 and clean_norm.startswith(("30", "34", "36", "37")):
-                    repaired_4 = f"{clean_norm[:2]}0{clean_norm[2:]}"
-                    lr_anchors.append((y_mid, repaired_4, raw_cand, conf_val, box, it, True))
+                if len(clean_norm) == 4 and clean_norm.isdigit() and clean_norm.startswith(("29", "30", "34", "36", "37", "38")) and (header_found or y_mid > page_h * 0.32):
+                    lr_anchors.append((y_mid, clean_norm, raw_cand, conf_val, box, it, True))
                 elif clean_norm.isdigit() and len(clean_norm) == 5:
                     lr_anchors.append((y_mid, clean_norm, raw_cand, conf_val, box, it, has_sub))
 

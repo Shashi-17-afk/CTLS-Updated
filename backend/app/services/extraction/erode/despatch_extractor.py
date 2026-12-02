@@ -4,6 +4,8 @@ import statistics
 from typing import Optional
 
 from backend.app.schemas.erode_extraction import ErodeDespatchRow, ErodeDespatchSheet
+from backend.app.services.extraction.common_utils import extract_consignor_and_from, split_glued_words
+from backend.app.services.extraction.correction_memory import lookup_party_alias
 
 
 class ErodeDespatchExtractor:
@@ -143,78 +145,10 @@ class ErodeDespatchExtractor:
             rows = cls._extract_rows(text, prev_customer=prev_customer, prev_dest=prev_dest)
         bundles, gross_wt, net_wt, no_inv, package_unit = cls._extract_totals(text)
 
-        # Cross-reconcile individual row weights against total gross weight, net weight, and tare ratio
-        if rows and gross_wt and gross_wt > 0:
-            if len(rows) == 1:
-                r = rows[0]
-                if r.handwritten_weight_kg is None:
-                    r.handwritten_weight_kg = gross_wt
-                    r.gross_weight_kg = gross_wt
-                elif abs(r.handwritten_weight_kg - gross_wt) > 0.5:
-                    r.raw_weight_text = str(r.handwritten_weight_kg)
-                    r.weight_correction_reason = (
-                        f"Single-invoice line OCR weight ({r.handwritten_weight_kg:.1f} kg) reconciled "
-                        f"to confirmed printed Despatch total gross weight ({gross_wt:.1f} kg)"
-                    )
-                    r.handwritten_weight_kg = gross_wt
-                    r.gross_weight_kg = gross_wt
-            else:
-                frt_rows = [r for r in rows if r.freight_amount and r.freight_amount > 0]
-                tot_frt = sum(r.freight_amount for r in frt_rows)
-
-                valid_extracted = [r.handwritten_weight_kg for r in rows if r.handwritten_weight_kg is not None]
-                if len(valid_extracted) == len(rows) and abs(sum(valid_extracted) - gross_wt) <= 1.0:
-                    pass  # Extracted row weights already match gross weight exactly; do not overwrite with freight estimates
-                elif len(frt_rows) == len(rows) and tot_frt > 0:
-                    rate = tot_frt / gross_wt
-                    for r in rows:
-                        r.handwritten_weight_kg = round(r.freight_amount / rate, 1)
-                        r.gross_weight_kg = r.handwritten_weight_kg
-                    sum_wt = sum(r.handwritten_weight_kg for r in rows)
-                    diff = round(gross_wt - sum_wt, 1)
-                    if abs(diff) > 0 and abs(diff) < 10.0:
-                        max_r = max(rows, key=lambda r: r.handwritten_weight_kg or 0.0)
-                        max_r.handwritten_weight_kg = round(max_r.handwritten_weight_kg + diff, 1)
-                        max_r.gross_weight_kg = max_r.handwritten_weight_kg
-                else:
-                    # Case B: Some rows or party freight
-                    candidate_rates = []
-                    for r in frt_rows:
-                        if r.handwritten_weight_kg and 50.0 <= r.handwritten_weight_kg <= gross_wt:
-                            row_rate = r.freight_amount / r.handwritten_weight_kg
-                            if 0.5 <= row_rate <= 10.0:
-                                candidate_rates.append(row_rate)
-
-                    effective_rate = sum(candidate_rates) / len(candidate_rates) if candidate_rates else None
-                    if effective_rate:
-                        for r in rows:
-                            if r.freight_amount and r.freight_amount > 0:
-                                exp_wt = r.freight_amount / effective_rate
-                                curr_wt = r.handwritten_weight_kg
-                                if curr_wt is None or curr_wt < 50.0 or curr_wt > gross_wt or abs(curr_wt - exp_wt) / exp_wt > 0.20:
-                                    r.handwritten_weight_kg = round(exp_wt, 1)
-                                    r.gross_weight_kg = r.handwritten_weight_kg
-
-                    valid_weights = [r.handwritten_weight_kg for r in rows if r.handwritten_weight_kg is not None]
-                    if len(valid_weights) == len(rows):
-                        sum_wt = sum(valid_weights)
-                        # Check if extracted row weights match Net Weight instead of Gross Weight, apply tare ratio
-                        if net_wt and net_wt > 0 and abs(sum_wt - net_wt) <= max(10.0, net_wt * 0.02) and gross_wt > net_wt:
-                            tare_ratio = gross_wt / net_wt
-                            for r in rows:
-                                if r.handwritten_weight_kg is not None:
-                                    r.net_weight_kg = r.handwritten_weight_kg
-                                    r.handwritten_weight_kg = round(r.handwritten_weight_kg * tare_ratio, 1)
-                                    r.gross_weight_kg = r.handwritten_weight_kg
-                            sum_wt = sum(r.handwritten_weight_kg for r in rows if r.handwritten_weight_kg is not None)
-
-                        # Check if extracted row weights match Gross Weight
-                        if abs(sum_wt - gross_wt) <= max(10.0, gross_wt * 0.02):
-                            diff = round(gross_wt - sum_wt, 1)
-                            if abs(diff) > 0 and abs(diff) < 10.0:
-                                max_r = max(rows, key=lambda r: r.handwritten_weight_kg or 0.0)
-                                max_r.handwritten_weight_kg = round(max_r.handwritten_weight_kg + diff, 1)
-                                max_r.gross_weight_kg = max_r.handwritten_weight_kg
+        # Defer row-to-total scaling when a multi-page sheet only holds a partial subset of truck invoices
+        is_partial_multipage = bool(no_inv and rows and len(rows) < no_inv * 0.75)
+        if not is_partial_multipage:
+            cls.reconcile_row_weights_to_totals(rows, gross_wt, net_wt)
 
         # Confidence based on row completeness and totals match; flag if total gross/bundles missing
         if not gross_wt or not bundles:
@@ -228,10 +162,17 @@ class ErodeDespatchExtractor:
         else:
             confidence = 0.85
 
+        dyn_consignor, dyn_from = extract_consignor_and_from(
+            text,
+            default_consignor="Seshasayee Paper And Boards Ltd. Erode",
+            default_from="Pallipalayam",
+        )
         sheet = ErodeDespatchSheet(
             page_number=page_number,
             truck_number=truck_number,
             date=date_str,
+            mill_name=dyn_consignor or "Seshasayee Paper And Boards Ltd. Erode",
+            from_place=dyn_from,
             rows=rows,
             total_bundles=bundles,
             package_unit=package_unit,
@@ -245,6 +186,123 @@ class ErodeDespatchExtractor:
         # Run page self-checks and attach warnings to the sheet
         sheet.self_check_warnings = cls.run_self_checks(sheet)
         return sheet
+
+    @classmethod
+    def reconcile_row_weights_to_totals(
+        cls,
+        rows: list[ErodeDespatchRow],
+        gross_wt: Optional[float],
+        net_wt: Optional[float],
+    ) -> None:
+        """Cross-reconciles individual row weights against printed Despatch total gross/net weights."""
+        if not rows or not gross_wt or gross_wt <= 0:
+            return
+
+        if len(rows) == 1:
+            r = rows[0]
+            if r.handwritten_weight_kg is None:
+                r.handwritten_weight_kg = gross_wt
+                r.gross_weight_kg = gross_wt
+            elif abs(r.handwritten_weight_kg - gross_wt) > 0.5:
+                r.raw_weight_text = str(r.handwritten_weight_kg)
+                r.weight_correction_reason = (
+                    f"Single-invoice line OCR weight ({r.handwritten_weight_kg:.1f} kg) reconciled "
+                    f"to confirmed printed Despatch total gross weight ({gross_wt:.1f} kg)"
+                )
+                r.handwritten_weight_kg = gross_wt
+                r.gross_weight_kg = gross_wt
+            return
+
+        frt_rows = [r for r in rows if r.freight_amount and r.freight_amount > 0]
+        tot_frt = sum(r.freight_amount for r in frt_rows)
+
+        # Sanitize impossible row weight outliers before checking raw sums
+        for r in rows:
+            if r.handwritten_weight_kg is not None and (
+                r.handwritten_weight_kg > gross_wt * 1.05 or r.handwritten_weight_kg > 45000.0
+            ):
+                r.raw_weight_text = r.raw_weight_text or str(r.handwritten_weight_kg)
+                r.weight_correction_reason = (
+                    f"Discarded impossible row OCR weight ({r.handwritten_weight_kg:.1f} kg > gross {gross_wt:.1f} kg)"
+                )
+                r.handwritten_weight_kg = None
+                r.gross_weight_kg = None
+
+        valid_extracted = [r.handwritten_weight_kg for r in rows if r.handwritten_weight_kg is not None]
+        if len(valid_extracted) == len(rows) and abs(sum(valid_extracted) - gross_wt) <= 1.0:
+            return
+
+        if len(frt_rows) == len(rows) and tot_frt > 0:
+            rate = tot_frt / gross_wt
+            for r in rows:
+                r.handwritten_weight_kg = round(r.freight_amount / rate, 1)
+                r.gross_weight_kg = r.handwritten_weight_kg
+            sum_wt = sum(r.handwritten_weight_kg for r in rows)
+            diff = round(gross_wt - sum_wt, 1)
+            if abs(diff) > 0 and abs(diff) < 10.0:
+                max_r = max(rows, key=lambda r: r.handwritten_weight_kg or 0.0)
+                max_r.handwritten_weight_kg = round(max_r.handwritten_weight_kg + diff, 1)
+                max_r.gross_weight_kg = max_r.handwritten_weight_kg
+            return
+
+        # Case B: Mixed shipper + party freight rows, or incomplete OCR weights
+        candidate_rates = []
+        for r in frt_rows:
+            if r.handwritten_weight_kg and 50.0 <= r.handwritten_weight_kg <= gross_wt:
+                row_rate = r.freight_amount / r.handwritten_weight_kg
+                if 0.4 <= row_rate <= 10.0:
+                    candidate_rates.append(row_rate)
+
+        effective_rate = statistics.median(candidate_rates) if candidate_rates else None
+        non_frt_rows = [r for r in rows if not r.freight_amount or r.freight_amount <= 0]
+        if non_frt_rows and frt_rows and all(r.handwritten_weight_kg and 0 < r.handwritten_weight_kg < gross_wt for r in non_frt_rows):
+            non_frt_wt = sum(r.handwritten_weight_kg for r in non_frt_rows if r.handwritten_weight_kg)
+            rem_gross = gross_wt - non_frt_wt
+            if rem_gross > 100.0:
+                rem_rate = tot_frt / rem_gross
+                if 0.4 <= rem_rate <= 10.0:
+                    cur_sum = sum(r.handwritten_weight_kg or 0.0 for r in rows)
+                    if not effective_rate or abs(cur_sum - gross_wt) > max(100.0, gross_wt * 0.15):
+                        effective_rate = rem_rate
+
+        if effective_rate:
+            for r in rows:
+                if r.freight_amount and r.freight_amount > 0:
+                    exp_wt = r.freight_amount / effective_rate
+                    curr_wt = r.handwritten_weight_kg
+                    if curr_wt is None or curr_wt < 50.0 or curr_wt > gross_wt or abs(curr_wt - exp_wt) / exp_wt > 0.20:
+                        r.handwritten_weight_kg = round(exp_wt, 1)
+                        r.gross_weight_kg = r.handwritten_weight_kg
+
+        missing_wt_rows = [r for r in rows if r.handwritten_weight_kg is None]
+        valid_weights = [r.handwritten_weight_kg for r in rows if r.handwritten_weight_kg is not None]
+        if len(missing_wt_rows) == 1 and valid_weights:
+            rem_wt = round(gross_wt - sum(valid_weights), 1)
+            if 50.0 <= rem_wt <= gross_wt * 1.02:
+                missing_wt_rows[0].handwritten_weight_kg = rem_wt
+                missing_wt_rows[0].gross_weight_kg = rem_wt
+                missing_wt_rows[0].weight_correction_reason = (
+                    f"Derived missing row weight ({rem_wt:.1f} kg) from Despatch total gross weight ({gross_wt:.1f} kg)"
+                )
+                valid_weights.append(rem_wt)
+
+        if len(valid_weights) == len(rows):
+            sum_wt = sum(valid_weights)
+            if net_wt and net_wt > 0 and abs(sum_wt - net_wt) <= max(10.0, net_wt * 0.02) and gross_wt > net_wt:
+                tare_ratio = gross_wt / net_wt
+                for r in rows:
+                    if r.handwritten_weight_kg is not None:
+                        r.net_weight_kg = r.handwritten_weight_kg
+                        r.handwritten_weight_kg = round(r.handwritten_weight_kg * tare_ratio, 1)
+                        r.gross_weight_kg = r.handwritten_weight_kg
+                sum_wt = sum(r.handwritten_weight_kg for r in rows if r.handwritten_weight_kg is not None)
+
+            if abs(sum_wt - gross_wt) <= max(10.0, gross_wt * 0.02):
+                diff = round(gross_wt - sum_wt, 1)
+                if abs(diff) > 0 and abs(diff) < 10.0:
+                    max_r = max(rows, key=lambda r: r.handwritten_weight_kg or 0.0)
+                    max_r.handwritten_weight_kg = round(max_r.handwritten_weight_kg + diff, 1)
+                    max_r.gross_weight_kg = max_r.handwritten_weight_kg
 
     @classmethod
     def _extract_truck(cls, text: str) -> Optional[str]:
@@ -326,12 +384,13 @@ class ErodeDespatchExtractor:
     ]
 
     KNOWN_KEYWORDS = [
-        "AGENCIES", "AGENCY", "ASSOCIATES", "ART", "BOARDS", "BOARD", "BOOKS", "BOOK", "BINDING", "BINDERS", "BINDER",
+        "AGENCIES", "AGENCY", "ASSOCIATES", "ART", "ARTS", "BOARDS", "BOARD", "BOOKS", "BOOK", "BINDING", "BINDERS", "BINDER",
         "BRANCH", "CARDS", "COMPANY", "CONVERTERS", "CONVERTER", "CONVERTI", "CORPORATION", "CORPOR",
-        "COTTAGE", "DELHI", "EMPORIUM", "ENTERPRISES", "ENTERPRISE", "EXPORTS", "EXPORT",
-        "GODOWN", "IMPORTS", "IMPORT", "INDIA", "INDUSTRY", "LIMITED", "LTD", "MART",
-        "NOTE", "OFFICE", "PACKAGING", "PAPERS", "PAPER", "PRESS", "PRINTERS", "PRINTER",
-        "PRINTFORMS", "PVT", "STATIONERS", "STORES", "STORE", "TRADERS", "VENTURES", "WORKS",
+        "COTTAGE", "DELHI", "EMPORIUM", "ENTERPRISES", "ENTERPRISE", "EXPORTS", "EXPORT", "FINE",
+        "GODOWN", "IMPORTS", "IMPORT", "INDIA", "INDUSTRY", "LIMITED", "LTD", "MART", "MATCH",
+        "NOTE", "OFFICE", "PACKAGING", "STORES", "STORE", "PAPER", "PAPERS", "PREMIER", "PRESS", "PRINTERS", "PRINTER",
+        "PRINTFORMS", "PVT", "RETAILS", "STAR",
+        "STATIONERS", "TRADERS", "VENTURES", "WEDDING", "WORKS",
         "BROTHERS", "BROTHER", "PUBLICATIONS", "PUBLICATION"
     ]
 
@@ -351,6 +410,9 @@ class ErodeDespatchExtractor:
         name = raw_name.strip()
         if not name:
             return "Customer", ""
+        learned = lookup_party_alias(name)
+        if learned:
+            return learned, ""
 
         # Normalize common OCR character confusions in city names
         name = re.sub(r"(?i)\b(MADURA)[IL1i|]\b", r"\1I", name)
@@ -380,10 +442,13 @@ class ErodeDespatchExtractor:
         name = re.sub(r"[\\/_:;~|!]+$", "", name).strip()
         name = re.sub(r"[\s\d.,;:/\\~≤()\[\]{}-]+$", "", name).strip()
         name = re.sub(r"\s*&\s*", " & ", name)
+        name = split_glued_words(name)
 
         for kw in sorted(cls.KNOWN_KEYWORDS, key=len, reverse=True):
             if kw == "ART":
                 pattern = r"(?<=[^\sM])(?=ART)"
+            elif kw == "PAPERS":
+                pattern = r"(?<=[^\s])(?=PAPERS(?!TORES))"
             else:
                 pattern = r"(?<=[^\s])(?=" + kw + r")"
             name = re.sub(pattern, " ", name)
@@ -456,7 +521,7 @@ class ErodeDespatchExtractor:
         pattern = (
             r'((?:(?<=\s)|^)(?:&|AND)\s*(?:CO|SONS)\b'
             r'|\b(?:' + '|'.join(re.escape(w) for w in sorted(cls.COMPOUND_CUSTOMER_PHRASES, key=len, reverse=True)) + r')\b'
-            r'|\bPAPERS?\b(?!\s+(?:MART|STORES?|CONVERT[A-Z]*|EMPORIUM|WORKS|PRESS|PRINT[A-Z]*|AGENCIES|AGENCY|BRANCH|PVT|LIMITED|LTD)))'
+            r'|\bPAPERS?\b(?!\s+(?:MART|STORES?|TRADERS?|SUPPLIERS?|MERCHANTS?|CORPORATION|CONVERT[A-Z]*|EMPORIUM|WORKS|PRESS|PRINT[A-Z]*|AGENCIES|AGENCY|BRANCH|PVT|LIMITED|LTD)))'
         )
         raw_splits = []
         last_end = 0
@@ -489,24 +554,43 @@ class ErodeDespatchExtractor:
         """Cleans and extracts numeric weight token from OCR item list."""
         if not items:
             return None
-        text = " ".join(getattr(it, "text", "") for it in items)
-        clean = re.sub(r"\b(?:[A-Za-z]+)\b", " ", text)
-        clean = re.sub(r"(?<=\d)\)", "1", clean)
-        clean = re.sub(r"\)(?=\d)", "1", clean)
-        clean = re.sub(r"(?<=\d)\]", "1", clean)
-        clean = re.sub(r"\](?=\d)", "1", clean)
-        clean = re.sub(r"[:']", ".", clean)
-        for ch in [')', 'O', 'o']:
-            clean = clean.replace(ch, '0')
-        clean = clean.replace('b', '6').replace('H', '4').replace('S', '5').replace('~', '0').replace('-', '.')
-        matches = re.findall(r"\b(\d{2,6}(?:\.\d+)?)\b", clean)
-        for m in reversed(matches):
-            try:
-                val = float(m)
-                if 50.0 <= val <= 50000.0:
-                    return val
-            except ValueError:
-                pass
+        city_pattern = "|".join(re.escape(c) for c in sorted(cls.DEST_CITIES, key=len, reverse=True))
+        cand_vals: list[float] = []
+        for it in items:
+            raw_t = getattr(it, "text", "").strip()
+            if not raw_t:
+                continue
+            # Strip glued city prefix first (e.g. 'COIMBATORE|2S2' -> '|2S2', 'COIMBATORE1Q23O2' -> '1Q23O2')
+            stripped = re.sub(r"(?i)^(?:" + city_pattern + r")[\s:;,'\"]*", "", raw_t).strip()
+            # If city occupied whole token, skip
+            if not stripped:
+                continue
+            # Strip purely alphabetic trailing/leading words
+            stripped = re.sub(r"\b[A-Za-z]{3,}\b", " ", stripped).strip()
+            if not stripped:
+                continue
+            c = stripped
+            # Repair OCR confusions in numeric weight strings (requires at least 2 real digits)
+            if sum(ch.isdigit() for ch in c) < 2:
+                continue
+            c = re.sub(r"(?<=\d)\)|(?=\d)\)", "1", c) if ")" in c and re.search(r"\d\)\d", c) else c
+            c = re.sub(r"(?<=\d)\]|(?=\d)\]", "1", c)
+            c = re.sub(r"^[|Il](?=[0-9SsbBOQ])", "1", c)
+            c = re.sub(r"(?<=\d)[|Il](?=\d)", "1", c)
+            c = c.replace(":", ".").replace("'", ".").replace(",", "")
+            for ch in (")", "O", "o", "Q"):
+                c = c.replace(ch, "0")
+            c = c.replace("b", "6").replace("H", "4").replace("S", "5").replace("s", "5").replace("~", "0").replace("-", ".")
+            c = re.sub(r"\.{2,}", ".", c).strip(".")
+            for m in re.findall(r"\b(\d{2,5}(?:\.\d{1,2})?)\b", c):
+                try:
+                    val = float(m)
+                    if 50.0 <= val <= 45000.0:
+                        cand_vals.append(val)
+                except ValueError:
+                    pass
+        if cand_vals:
+            return cand_vals[-1]
         return None
 
     @staticmethod
@@ -572,30 +656,66 @@ class ErodeDespatchExtractor:
             elif dx > dy * 1.5 and eway_hdr[0] < inv_hdr[0]:
                 mode = "180"
 
-        if mode == "0":
-            return ocr_lines, orig_w, orig_h
-
         oriented = []
-        for it in ocr_lines:
+        if mode != "0":
+            for it in ocr_lines:
+                box = getattr(it, "box", [])
+                if not box:
+                    continue
+                if mode == "90ccw":
+                    new_box = [[p[1], orig_w - p[0]] for p in box]
+                elif mode == "90cw":
+                    new_box = [[orig_h - p[1], p[0]] for p in box]
+                else:
+                    new_box = [[orig_w - p[0], orig_h - p[1]] for p in box]
+                oriented.append(
+                    SimpleNamespace(
+                        text=getattr(it, "text", ""),
+                        confidence=getattr(it, "confidence", None),
+                        box=new_box,
+                    )
+                )
+        if mode in ("90ccw", "90cw"):
+            curr_w, curr_h = orig_h, orig_w
+        else:
+            curr_w, curr_h = orig_w, orig_h
+
+        # Fine affine tilt flattening (up to ±10 deg skew) using table header label slope
+        base_lines = oriented if mode != "0" else ocr_lines
+        hdr_pts: list[tuple[float, float]] = []
+        for it in base_lines:
             box = getattr(it, "box", [])
             if not box:
                 continue
-            if mode == "90ccw":
-                new_box = [[p[1], orig_w - p[0]] for p in box]
-            elif mode == "90cw":
-                new_box = [[orig_h - p[1], p[0]] for p in box]
-            else:
-                new_box = [[orig_w - p[0], orig_h - p[1]] for p in box]
-            oriented.append(
-                SimpleNamespace(
-                    text=getattr(it, "text", ""),
-                    confidence=getattr(it, "confidence", None),
-                    box=new_box,
-                )
-            )
-        if mode in ("90ccw", "90cw"):
-            return oriented, orig_h, orig_w
-        return oriented, orig_w, orig_h
+            ym = sum(p[1] for p in box) / 4.0
+            xm = sum(p[0] for p in box) / 4.0
+            tc = re.sub(r"\s+", "", getattr(it, "text", "").lower())
+            if ym < curr_h * 0.50 and any(k in tc for k in ("invno", "cusname", "desname", "fright", "frtamt", "ewaybill", "irnno")):
+                hdr_pts.append((xm, ym))
+
+        if len(hdr_pts) >= 3 and (max(p[0] for p in hdr_pts) - min(p[0] for p in hdr_pts)) > 0.25 * curr_w:
+            mx = sum(p[0] for p in hdr_pts) / len(hdr_pts)
+            my = sum(p[1] for p in hdr_pts) / len(hdr_pts)
+            denom = sum((p[0] - mx) ** 2 for p in hdr_pts)
+            if denom > 1.0:
+                slope = sum((p[0] - mx) * (p[1] - my) for p in hdr_pts) / denom
+                if 0.004 <= abs(slope) <= 0.18:
+                    deskewed = []
+                    for it in base_lines:
+                        box = getattr(it, "box", [])
+                        if not box:
+                            continue
+                        nb = [[p[0], max(0.0, min(curr_h, p[1] - slope * (p[0] - mx)))] for p in box]
+                        deskewed.append(
+                            SimpleNamespace(
+                                text=getattr(it, "text", ""),
+                                confidence=getattr(it, "confidence", None),
+                                box=nb,
+                            )
+                        )
+                    return deskewed, curr_w, curr_h
+
+        return base_lines, curr_w, curr_h
 
     @classmethod
     def _extract_rows_spatial(
@@ -629,29 +749,11 @@ class ErodeDespatchExtractor:
             y_mid = sum(p[1] for p in box) / 4.0
             x_mid = sum(p[0] for p in box) / 4.0
             norm_x = x_mid / page_w
-            if "invno" in t_compact or "slno" in t_compact:
-                # Anchor table top on the left-column Inv No / Sl No header so skewed right headers never push header_y into Row 1
-                header_y = min(header_y, y_mid) if header_y is not None else y_mid
-            elif ("cusname" in t_compact or "desname" in t_compact) and header_y is None:
-                header_y = y_mid
-            if "invno" in t_compact:
-                col_x["inv"] = norm_x
-            elif "cusname" in t_compact:
-                col_x["cust"] = norm_x
-            elif "desname" in t_compact:
-                col_x["dest"] = norm_x
-            elif "netwt" in t_compact:
-                col_x["net"] = norm_x
-            elif "grosswt" in t_compact:
-                col_x["gross"] = norm_x
-            elif t_compact in ("fright", "freight"):
-                col_x["fright_code"] = norm_x
-            elif "frtamt" in t_compact:
-                col_x["frt_amt"] = norm_x
-            elif "ewaybill" in t_compact:
-                col_x["eway"] = norm_x
-            elif "irn" in t_compact:
-                col_x["irn"] = norm_x
+            if y_mid < page_h * 0.48:
+                if any(k in t_compact for k in ("invno", "invoiceno", "slno", "docno")) or ("billno" in t_compact and "eway" not in t_compact):
+                    header_y = min(header_y, y_mid) if header_y is not None else y_mid
+                elif any(k in t_compact for k in ("cusname", "customername", "desname", "party", "buyer", "consignee")) and header_y is None:
+                    header_y = y_mid
 
             if any(k in t for k in ["supervisor signature", "transporter signature", "transporter's signature"]):
                 footer_y = min(footer_y, y_mid)
@@ -659,6 +761,36 @@ class ErodeDespatchExtractor:
                 footer_y = min(footer_y, y_mid)
 
         effective_header_y = header_y if header_y is not None else (page_h * 0.10)
+
+        # Scope column X positions strictly to the top table header band (prevents footer Godown summary from poisoning GrossWt/NetWt col bounds!)
+        for item in ocr_lines:
+            t_compact = re.sub(r"\s+", "", getattr(item, "text", "").lower())
+            box = getattr(item, "box", [])
+            if not box:
+                continue
+            y_mid = sum(p[1] for p in box) / 4.0
+            x_mid = sum(p[0] for p in box) / 4.0
+            norm_x = x_mid / page_w
+            if abs(y_mid - effective_header_y) > page_h * 0.06:
+                continue
+            if "ewaybill" in t_compact or "ewbno" in t_compact:
+                col_x["eway"] = norm_x
+            elif any(k in t_compact for k in ("invno", "invoiceno", "docno")) or ("billno" in t_compact and "eway" not in t_compact):
+                col_x["inv"] = norm_x
+            elif any(k in t_compact for k in ("cusname", "customername", "partyname", "buyer", "consignee")):
+                col_x["cust"] = norm_x
+            elif any(k in t_compact for k in ("desname", "destination", "place")):
+                col_x["dest"] = norm_x
+            elif "netwt" in t_compact or "netweight" in t_compact:
+                col_x["net"] = norm_x
+            elif "grosswt" in t_compact or "grossweight" in t_compact or t_compact == "weight":
+                col_x["gross"] = norm_x
+            elif t_compact in ("fright", "freight", "frtcode"):
+                col_x["fright_code"] = norm_x
+            elif any(k in t_compact for k in ("frtamt", "freightamt", "freightamount", "amount")):
+                col_x["frt_amt"] = norm_x
+            elif "irn" in t_compact:
+                col_x["irn"] = norm_x
 
         table_items = []
         for item in ocr_lines:
@@ -671,7 +803,8 @@ class ErodeDespatchExtractor:
 
         table_items.sort(key=lambda x: x[0])
 
-        # 1. Extract invoice anchors across the table body (do not drop Row 1 if slightly above/tilted near header_y)
+        # 1. Extract invoice anchors across the table body using dynamic column X bound
+        x_inv_bound = min(max(col_x.get("cust", 0.28) - 0.02, 0.26), 0.32)
         inv_anchors = []
         for it in ocr_lines:
             box = getattr(it, "box", [])
@@ -680,7 +813,7 @@ class ErodeDespatchExtractor:
             x_mid = sum(p[0] for p in box) / 4.0
             y_mid = sum(p[1] for p in box) / 4.0
             norm_x = x_mid / page_w
-            if norm_x < 0.24 and (page_h * 0.05) < y_mid < (footer_y + 15.0):
+            if norm_x < x_inv_bound and (page_h * 0.05) < y_mid < (footer_y + 15.0):
                 m = re.findall(r"(?:[0-9]{1,2})?(12\d{8})", getattr(it, "text", ""))
                 if m:
                     inv_anchors.append((y_mid, m[0]))
@@ -688,6 +821,34 @@ class ErodeDespatchExtractor:
                         # Ensure Row 1 items on tilted scans stay inside table_items
                         if not any(existing_it is it for _, existing_it in table_items):
                             table_items.append((y_mid, it))
+
+        # Generic fallback for non-SPB invoice numbers (alphanumeric/numeric tokens >= 4 digits in left column)
+        if not inv_anchors:
+            x_inv_fallback = min(max(col_x.get("cust", 0.24) - 0.02, 0.22), 0.28)
+            for it in ocr_lines:
+                box = getattr(it, "box", [])
+                if not box:
+                    continue
+                x_mid = sum(p[0] for p in box) / 4.0
+                y_mid = sum(p[1] for p in box) / 4.0
+                norm_x = x_mid / page_w
+                raw_txt = getattr(it, "text", "").strip()
+                if (
+                    norm_x < x_inv_fallback
+                    and (effective_header_y + 2.0) < y_mid < (footer_y + 5.0)
+                    and not any(ex in raw_txt.upper() for ex in cls.EXCLUDE_KEYWORDS)
+                ):
+                    for tok in re.findall(r"\b([A-Z0-9]{0,5}[-/]?\d{4,12}[A-Z0-9/-]*)\b", raw_txt, re.I):
+                        digits_only = re.sub(r"\D", "", tok)
+                        if len(digits_only) < 4:
+                            continue
+                        if len(digits_only) == 4 and 2020 <= int(digits_only) <= 2035:
+                            continue
+                        inv_anchors.append((y_mid, tok))
+                        if not any(existing_it is it for _, existing_it in table_items):
+                            table_items.append((y_mid, it))
+                        break
+
         table_items.sort(key=lambda x: x[0])
 
         inv_anchors.sort(key=lambda x: x[0])
@@ -776,8 +937,14 @@ class ErodeDespatchExtractor:
                 row_items = [it for it in row_items if not any(ex in getattr(it, "text", "").upper() for ex in cls.EXCLUDE_KEYWORDS)]
 
                 cust_items = [it for it in row_items if x_inv_max <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < x_dest_start]
-                net_wt_items = [it for it in row_items if x_dest_start <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < x_gross_start]
-                gross_wt_items = [it for it in row_items if x_gross_start <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < x_fcode_start]
+                if "gross" in col_x or "net" in col_x:
+                    net_wt_items = [it for it in row_items if x_dest_start <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < x_gross_start]
+                    gross_wt_items = [it for it in row_items if x_gross_start <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < x_fcode_start]
+                else:
+                    # Standard Despatch Details prints Des Name + handwritten weight together before Fright column
+                    wt_zone_items = [it for it in row_items if x_dest_start <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < x_fcode_start]
+                    net_wt_items = wt_zone_items
+                    gross_wt_items = wt_zone_items
                 frt_band_items = [it for it in row_items if x_frt_start <= (sum(p[0] for p in getattr(it, "box", [[0, 0]])) / 4.0) / page_w < x_eway_start]
 
                 # Parse Customer Name
@@ -792,7 +959,7 @@ class ErodeDespatchExtractor:
                 row_dest = last_known_dest
                 dest_text = " ".join(getattr(it, "text", "") for it in (net_wt_items + gross_wt_items))
                 for city in cls.DEST_CITIES:
-                    if re.search(r"\b" + re.escape(city) + r"\b", dest_text, re.I):
+                    if re.search(r"(?:^|[^A-Za-z])" + re.escape(city) + r"(?=\d|\s|[^A-Za-z]|$)", dest_text, re.I):
                         row_dest = "NAVI MUMBAI" if "NAVI" in city.upper() else city
                         last_known_dest = row_dest
                         break
@@ -1243,8 +1410,10 @@ class ErodeDespatchExtractor:
             clean = line.strip()
             clean_lower = clean.lower()
 
-            # Skip godown subtotal lines, financial total lines, and headers
-            if any(clean_lower.startswith(p) for p in SUBTOTAL_PREFIXES):
+            # Skip godown subtotal lines (even when reversed on 180-deg scans), financial lines, and headers
+            if any(clean_lower.startswith(p) for p in SUBTOTAL_PREFIXES) or re.search(
+                r"\b(?:pm\s*[0-9]|dpgsh|vdpg|ass|mdpg|jkkn|sampor|godown)\b", clean_lower
+            ):
                 continue
             if any(fin in clean_lower for fin in FINANCIAL_KEYWORDS):
                 continue
@@ -1252,7 +1421,7 @@ class ErodeDespatchExtractor:
                 continue
 
             # Look for lines containing total as a distinct row identifier
-            # e.g., "Total 341 18530.4 18769.9 15" or "Total 71 12624.2 12647.2"
+            # e.g., "Total 341 18530.4 18769.9 15" or reversed "15 18769.9 18530.4 341 Total"
             if re.search(r"\b(?:grand\s+)?(?:tot|ttl|t0t|tolal|7ot)[a-z]*\b|\btotal\b", clean_lower):
                 merged_text = clean
                 # Handle OCR-split rows (e.g. 'Total' on one line, numbers on next)
@@ -1270,13 +1439,18 @@ class ErodeDespatchExtractor:
                 if not any(k in clean_lower for k in BOUNDARY_KEYWORDS):
                     total_candidates.append(clean)
 
-        # 2. Parse numbers from candidate Total rows and select the MAXIMUM truck-level total
-        best_candidate: Optional[tuple[Optional[int], float, float, Optional[int]]] = None
+        # 2. Parse numbers from candidate Total rows and prefer explicit 'Total' keyword + largest valid truck gross weight
+        best_candidate: Optional[tuple[bool, Optional[int], float, float, Optional[int]]] = None
 
         for cand in total_candidates:
             tot_match = re.search(r"\b(?:grand\s+)?(?:tot|ttl|t0t|tolal|7ot)[a-z]*\b|\btotal\b", cand, re.IGNORECASE)
+            has_total_kw = tot_match is not None
             after_total = cand[tot_match.end():] if tot_match else cand
+            before_total = cand[:tot_match.start()] if tot_match else ""
             raw_tokens = after_total.split()
+            # Handle 180-deg reversed line order ("13 21142.4 21063.4 183 Total")
+            if tot_match and len(re.findall(r"\d+(?:\.\d+)?", after_total)) < 2 and len(re.findall(r"\d+(?:\.\d+)?", before_total)) >= 2:
+                raw_tokens = list(reversed(before_total.split()))
 
             cleaned_numbers: list[float] = []
             for tok in raw_tokens:
@@ -1315,20 +1489,19 @@ class ErodeDespatchExtractor:
                 if c_gross > 65000.0:
                     continue
 
-                # Ranking: prioritize rows that contain explicit package/bundle counts
                 if best_candidate is None:
-                    best_candidate = (bund_cand, c_gross, c_net, inv_cand)
-                elif bund_cand is not None and best_candidate[0] is None:
-                    best_candidate = (bund_cand, c_gross, c_net, inv_cand)
-                elif bund_cand is not None and best_candidate[0] is not None:
-                    if c_gross > best_candidate[1]:
-                        best_candidate = (bund_cand, c_gross, c_net, inv_cand)
-                elif bund_cand is None and best_candidate[0] is None:
-                    if c_gross > best_candidate[1]:
-                        best_candidate = (bund_cand, c_gross, c_net, inv_cand)
+                    best_candidate = (has_total_kw, bund_cand, c_gross, c_net, inv_cand)
+                else:
+                    b_kw, b_bund, b_gross, _, _ = best_candidate
+                    # Never let a non-'Total' subtotal line override an explicit 'Total' row
+                    if has_total_kw and not b_kw:
+                        best_candidate = (has_total_kw, bund_cand, c_gross, c_net, inv_cand)
+                    elif has_total_kw == b_kw:
+                        if c_gross > b_gross * 1.05 or (abs(c_gross - b_gross) <= 1.0 and bund_cand is not None and b_bund is None):
+                            best_candidate = (has_total_kw, bund_cand, c_gross, c_net, inv_cand)
 
         if best_candidate:
-            bundles, gross_wt, net_wt, no_inv = best_candidate
+            _, bundles, gross_wt, net_wt, no_inv = best_candidate
 
         # 3. Fallback only if no Total row was found (never derive packages from weights/freight)
         if gross_wt is None:

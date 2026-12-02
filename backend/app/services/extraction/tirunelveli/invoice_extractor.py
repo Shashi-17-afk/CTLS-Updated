@@ -3,6 +3,7 @@ from typing import Optional
 
 from backend.app.schemas.document import OCRLineResult
 from backend.app.schemas.extraction import ExtractedField, MaterialInvoiceData
+from backend.app.services.extraction.common_utils import extract_consignor_and_from
 from backend.app.services.extraction.tirunelveli.lr_normalizer import LRNormalizer
 from backend.app.services.extraction.tirunelveli.party_normalizer import PartyNameNormalizer
 
@@ -393,15 +394,18 @@ class MaterialInvoiceExtractor:
 
         # 10. Freight Amount ("Add: Frieght" / "Add: Freight")
         # PRD §5.4: Amount 0 = party freight (dealer pays); amount above 0 = shipper pays
+        # Handle both single-value ("Add: Frieght: 2642.00") and rate+extended-value ("Add: Frieght 1780.00  9072.00")
         frt_match = re.search(
-            r"(?:add[:\s]*frie?ght|freight\s*charges?)[:\s]*([\d,]+(?:\.\d+)?)",
+            r"(?:add[:\s]*frie?ght|freight\s*charges?)[:\s]*([\d,]+(?:\.\d+)?)(?:[ \t]+([\d,]+(?:\.\d+)?))?",
             text,
             re.IGNORECASE,
         )
         frt_val = 0.0
         if frt_match:
             try:
-                frt_val = float(frt_match.group(1).replace(",", "").strip())
+                v_first = float(frt_match.group(1).replace(",", "").strip())
+                v_second = float(frt_match.group(2).replace(",", "").strip()) if frt_match.group(2) else None
+                frt_val = v_second if (v_second is not None and v_second >= 0.0) else v_first
             except (ValueError, TypeError):
                 frt_val = 0.0
         frt_field = ExtractedField[float](
@@ -460,6 +464,8 @@ class MaterialInvoiceExtractor:
             flag_reason="Net Claim Rs missing on invoice" if claim_val == 0.0 else None,
         )
 
+        dyn_consignor, dyn_from = extract_consignor_and_from(text)
+
         return MaterialInvoiceData(
             invoice_number=inv_field,
             invoice_date=date_field,
@@ -474,6 +480,8 @@ class MaterialInvoiceExtractor:
             gross_weight_kg=gross_field,
             freight_amount=frt_field,
             net_claim_rs=claim_field,
+            consignor_name=dyn_consignor,
+            from_place=dyn_from,
         )
 
     @staticmethod

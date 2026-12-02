@@ -74,6 +74,7 @@ class ErodeDespatchSheet(BaseModel):
         default="Seshasayee Paper And Boards Ltd. Erode",
         description="Mill entity name",
     )
+    from_place: Optional[str] = Field(default=None, description="Dynamic origin city extracted from header")
     transporter_name: Optional[str] = Field(default=None, description="Transporter Name")
     rows: list[ErodeDespatchRow] = Field(default_factory=list, description="Line items")
     total_bundles: Optional[int] = Field(default=None, description="Total bundles/reels (Bund)")
@@ -137,6 +138,8 @@ class ErodeLRSheet(BaseModel):
     truck_number: Optional[str] = Field(default=None, description="Handwritten truck plate")
     date: Optional[str] = Field(default=None, description="Handwritten date (e.g. 24/01/26)")
     destination: Optional[str] = Field(default=None, description="General trip destination (e.g. Chennai)")
+    from_place: Optional[str] = Field(default=None, description="Origin city extracted from LR header")
+    consignor_name: Optional[str] = Field(default=None, description="Consignor entity extracted from LR header")
     owner_name: Optional[str] = Field(default=None, description="Owner name")
     owner_address: Optional[str] = Field(default=None, description="Owner address / place")
     owner_phone: Optional[str] = Field(default=None, description="Owner phone number")

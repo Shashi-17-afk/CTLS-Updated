@@ -1,4 +1,6 @@
 import re
+from backend.app.services.extraction.common_utils import split_glued_words
+from backend.app.services.extraction.correction_memory import lookup_party_alias
 
 # Domain keywords for logistics parties, locations, and entities in Tamil Nadu / South India
 PARTY_WORDS = [
@@ -59,9 +61,12 @@ class PartyNameNormalizer:
     def normalize(cls, name: str) -> str:
         if not name or name.startswith("UNKNOWN") or name.startswith("TO BE BILLED"):
             return name
+        learned = lookup_party_alias(name)
+        if learned:
+            return learned
 
-        # Replace newlines with spaces and strip
-        text = re.sub(r"[\r\n]+", " ", name).strip()
+        # Replace newlines with spaces and split glued uppercase words cleanly
+        text = split_glued_words(re.sub(r"[\r\n]+", " ", name).strip())
 
         tokens = text.split()
         new_tokens = []

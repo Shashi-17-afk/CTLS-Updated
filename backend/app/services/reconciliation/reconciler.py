@@ -411,13 +411,14 @@ class TirunelveliReconciliationEngine:
         to_city = ""
         loc_src = ship_to if (ship_to and not _is_noisy_loc(ship_to)) else del_place
         if loc_src and not _is_noisy_loc(loc_src):
-            m_city = re.search(
-                r"(NAVI\s+MUMBAI|BANGALORE|BENGALURU|CHENNAI|MADURAI|COIMBATORE|SALEM|TIRUNELVELI|ERODE|TRICHY|TIRUCHIRAPALLI|HYDERABAD|MUMBAI|KOLKATA|AHMEDABAD|PUNE|DELHI|KOCHI|COCHIN|CALICUT|SILIGURI|VELLORE|TIRUPUR|HOSUR|SIVAKASI|HUBLI|BELGAUM|MYSORE|MANGALORE|NAGERCOIL|TUTICORIN|KARUR)\b",
+            m_cities = re.findall(
+                r"\b(NAVI\s+MUMBAI|BANGALORE|BENGALURU|CHENNAI|MADURAI|COIMBATORE|SALEM|TIRUNELVELI|ERODE|TRICHY|TIRUCHIRAPALLI|HYDERABAD|MUMBAI|KOLKATA|AHMEDABAD|PUNE|DELHI|KOCHI|COCHIN|CALICUT|SILIGURI|VELLORE|TIRUPUR|HOSUR|SIVAKASI|HUBLI|BELGAUM|MYSORE|MANGALORE|NAGERCOIL|TUTICORIN|KARUR)\b",
                 loc_src,
                 re.I,
             )
-            if m_city:
-                to_city = " ".join(w.capitalize() for w in m_city.group(1).split())
+            if m_cities:
+                # Pick last matched city (address city at tail, not a city word inside the firm name)
+                to_city = " ".join(w.capitalize() for w in m_cities[-1].split())
             else:
                 clean_loc = re.sub(
                     r"\b(?:tamil\s*nadu|karna[it]aka|kerala|andhra\s*pradesh|telangana|maharashtra|gujarat|west\s*bengal|india|\d{6})\b",
@@ -431,6 +432,21 @@ class TirunelveliReconciliationEngine:
 
         unloading_pt = ship_to if (ship_to and not ship_to.startswith("UNKNOWN")) else del_place
 
+        dyn_consignor = next(
+            (getattr(inv, "consignor_name", None) for inv in canonical_invoices if getattr(inv, "consignor_name", None)),
+            None,
+        )
+        dyn_from = next(
+            (getattr(inv, "from_place", None) for inv in canonical_invoices if getattr(inv, "from_place", None)),
+            None,
+        )
+        resolved_consignor = (
+            "Seshasayee Paper and Boards Ltd, Tirunelveli"
+            if (dyn_consignor and "seshasayee" in dyn_consignor.lower())
+            else (dyn_consignor or "Seshasayee Paper and Boards Ltd, Tirunelveli")
+        )
+        resolved_from = dyn_from or "Tirunelveli"
+
         return ConsignmentReconciliation(
             consignment_id=consignment.consignment_id,
             source_page=consignment.source_page,
@@ -440,9 +456,9 @@ class TirunelveliReconciliationEngine:
             booking_date=dossier.booking_date,
             lr_date=raw_lr_dt,
             invoice_date=raw_inv_dt,
-            from_place="Tirunelveli",
+            from_place=resolved_from,
             to_place=to_city,
-            consignor="Seshasayee Paper and Boards Ltd, Tirunelveli",
+            consignor=resolved_consignor,
             delivery_place=del_place,
             unloading_point=unloading_pt,
             consignee=consignee,

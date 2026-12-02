@@ -58,4 +58,7 @@ Thumbs.db
 # Benchmark and evaluation fixtures
 !benchmark/**
 !templates/**
+
+# Local offline learned alias memory (client confidentiality)
+backend/data/correction_memory.json
 !CTLS TMS Booking Fields.xlsx

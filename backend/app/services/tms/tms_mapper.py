@@ -415,6 +415,19 @@ class TMSMapperService:
             default_shipper = "Seshasayee Paper and Boards Ltd, Erode"
             default_loading_point = "Pallipalayam"
 
+        dyn_consignor = next(
+            (getattr(c, "consignor", None) for c in dossier.reconciled_consignments if getattr(c, "consignor", None)),
+            None,
+        )
+        dyn_from = next(
+            (getattr(c, "from_place", None) for c in dossier.reconciled_consignments if getattr(c, "from_place", None)),
+            None,
+        )
+        if dyn_consignor and "seshasayee" not in dyn_consignor.lower():
+            default_shipper = dyn_consignor
+        if dyn_from and dyn_from.lower() not in ("tirunelveli", "pallipalayam"):
+            default_loading_point = dyn_from
+
         # Collect source pages
         source_pages: set[int] = set()
         for c in dossier.reconciled_consignments:
@@ -601,8 +614,13 @@ class TMSMapperService:
         )
 
         # Booking Branch, From, Consignor
-        branch_short = "Tirunelveli" if (is_tirunelveli or dossier.loading_point == LoadingPoint.TIRUNELVELI) else "Erode"
-        from_place = "Tirunelveli" if (is_tirunelveli or dossier.loading_point == LoadingPoint.TIRUNELVELI) else "Pallipalayam"
+        is_spb_trip = "seshasayee" in default_shipper.lower()
+        if is_spb_trip:
+            branch_short = "Tirunelveli" if (is_tirunelveli or dossier.loading_point == LoadingPoint.TIRUNELVELI) else "Erode"
+            from_place = "Tirunelveli" if (is_tirunelveli or dossier.loading_point == LoadingPoint.TIRUNELVELI) else "Pallipalayam"
+        else:
+            from_place = default_loading_point
+            branch_short = default_loading_point
 
         trip_fields["booking_branch"] = TMSExtractedField(
             field_name="Booking Branch",
@@ -815,6 +833,7 @@ class TMSMapperService:
                     c_code=c_code,
                     default_shipper=default_shipper,
                     is_group=is_group,
+                    default_loading_point=default_loading_point,
                 )
                 tms_c = TMSConsignmentItem(
                     consignment_index=len(lr_map) + 1,
@@ -1016,6 +1035,7 @@ class TMSMapperService:
         c_code: str,
         default_shipper: str,
         is_group: bool,
+        default_loading_point: Optional[str] = None,
     ) -> dict[str, TMSExtractedField]:
         """Maps an individual ConsignmentReconciliation to TMS consignment fields."""
         c_fields: dict[str, TMSExtractedField] = {}
@@ -1090,7 +1110,8 @@ class TMSMapperService:
         )
 
         # Origin, Destination City, Consignor
-        from_val = getattr(rc, "from_place", None) or ("Tirunelveli" if "tirunelveli" in default_shipper.lower() else "Pallipalayam")
+        fallback_from = default_loading_point or ("Tirunelveli" if "tirunelveli" in default_shipper.lower() else "Pallipalayam")
+        from_val = getattr(rc, "from_place", None) or fallback_from
         to_val = getattr(rc, "to_place", None) or (
             " ".join(w.capitalize() for w in str(delivery_dest).split())
             if delivery_dest and str(delivery_dest).upper() not in ("UNKNOWN", "UNKNOWN_DEST", "NONE")
@@ -1500,6 +1521,20 @@ class TMSMapperService:
                             f"Field '{target_field.field_name}' must be a valid date in YYYY-MM-DD or DD/MM/YYYY format (got: {clean_str})."
                         )
                         continue
+
+            # Learn verified user correction into local air-gapped alias memory
+            if (
+                clean_str
+                and item.clean_id in ("bill_to", "party_dropdown", "consignor")
+                and isinstance(target_field.value, str)
+                and target_field.value.strip()
+            ):
+                try:
+                    from backend.app.services.extraction.correction_memory import learn_party_alias
+
+                    learn_party_alias(target_field.value, clean_str)
+                except Exception:
+                    pass
 
             # Apply value and update status
             target_field.value = clean_str if clean_str != "" else None

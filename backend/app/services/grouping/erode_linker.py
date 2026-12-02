@@ -251,9 +251,11 @@ class ErodeLinker:
                         if d_row.invoice_no not in claimed_invoices:
                             inv_tail = d_row.invoice_no[-4:]
                             inv_tail5 = d_row.invoice_no[-5:]
-                            if (d_row.invoice_no in combined_lr_text
-                                    or inv_tail5 in combined_lr_text
-                                    or inv_tail in combined_lr_text):
+                            if (
+                                d_row.invoice_no in combined_lr_text
+                                or re.search(rf"(?<!\d){re.escape(inv_tail5)}(?!\d)", combined_lr_text)
+                                or re.search(rf"(?<!\d){re.escape(inv_tail)}(?!\d)", combined_lr_text)
+                            ):
                                 linked_rows.append(d_row)
                                 claimed_invoices.add(d_row.invoice_no)
 
@@ -457,14 +459,44 @@ class ErodeLinker:
                 # Do not synthesize or guess package count if missing on LR; preserve source status
                 if lr_r.package_count is None or lr_r.package_count == 0:
                     lr_r.package_count = None
-            elif single_truck_customer:
-                # Normalize any unlinked or OCR-garbled party on single-customer group truck
-                lr_party_upper = (lr_r.party_name or "").upper()
-                c_root = extract_customer_root(single_truck_customer)
-                if c_root and c_root in lr_party_upper:
-                    lr_r.party_name = single_truck_customer
-                    if single_truck_dest and not lr_r.delivery_to:
-                        lr_r.delivery_to = single_truck_dest
+            elif unique_despatch_customers:
+                # Fuzzy-repair heavily garbled cursive LR party names against printed Despatch customer list
+                lr_party_raw = (lr_r.party_name or "").strip()
+                lr_compact = re.sub(r"[^A-Z0-9]", "", normalize_ocr_party(lr_party_raw).upper())
+                if lr_compact and len(lr_compact) >= 5:
+                    best_cust = None
+                    best_score = 0.0
+                    for dc in unique_despatch_customers:
+                        dc_compact = re.sub(r"[^A-Z0-9]", "", normalize_ocr_party(dc).upper())
+                        if not dc_compact:
+                            continue
+                        prefix_cmp = lr_compact[: max(len(dc_compact), 10)]
+                        sim = max(
+                            SequenceMatcher(None, lr_compact, dc_compact).ratio(),
+                            SequenceMatcher(None, prefix_cmp, dc_compact).ratio(),
+                        )
+                        if lr_compact[:5] == dc_compact[:5] and sim >= 0.45:
+                            sim = max(sim, 0.70)
+                        if sim > best_score:
+                            best_score = sim
+                            best_cust = dc
+                    if best_cust and best_score >= 0.54:
+                        lr_r.party_name = best_cust
+                        lr_r.needs_review = True
+                        if not lr_r.review_reason:
+                            lr_r.review_reason = f"Party fuzzy-matched to printed Despatch customer '{best_cust}'"
+                        if not lr_r.delivery_to:
+                            match_d = next((d for d in despatch_sheet.rows if d.customer_name == best_cust and d.destination and d.destination.upper() != "UNKNOWN"), None)
+                            if match_d:
+                                lr_r.delivery_to = match_d.destination
+                            elif single_truck_dest:
+                                lr_r.delivery_to = single_truck_dest
+                if single_truck_customer and lr_r.party_name != single_truck_customer:
+                    c_root = extract_customer_root(single_truck_customer)
+                    if c_root and c_root in (lr_r.party_name or "").upper():
+                        lr_r.party_name = single_truck_customer
+                        if single_truck_dest and not lr_r.delivery_to:
+                            lr_r.delivery_to = single_truck_dest
 
         return ErodeLinkResult(
             truck_number=truck_number,
@@ -591,7 +623,7 @@ class ErodeBatchPartitioner:
                                 )
                             else:
                                 prev_b.despatch_sheet.total_net_weight_kg = despatch.total_net_weight_kg
-                        if getattr(despatch, "total_freight_rs", None) is not None:
+                        if despatch.total_freight_rs is not None if hasattr(despatch, "total_freight_rs") else False:
                             prev_frt = getattr(prev_b.despatch_sheet, "total_freight_rs", None) or 0.0
                             prev_b.despatch_sheet.total_freight_rs = round(prev_frt + despatch.total_freight_rs, 2)
                         if getattr(despatch, "fright_code", None) and not getattr(prev_b.despatch_sheet, "fright_code", None):
@@ -600,6 +632,18 @@ class ErodeBatchPartitioner:
                             prev_b.booking_date = despatch.date
                         if prev_b.truck_number == "UNKNOWN_TRUCK" and curr_truck:
                             prev_b.truck_number = curr_truck
+                        if getattr(despatch, "no_of_invoices", None):
+                            prev_b.despatch_sheet.no_of_invoices = max(
+                                prev_b.despatch_sheet.no_of_invoices or 0,
+                                despatch.no_of_invoices,
+                            )
+                        from backend.app.services.extraction.erode.despatch_extractor import ErodeDespatchExtractor
+                        ErodeDespatchExtractor.reconcile_row_weights_to_totals(
+                            prev_b.despatch_sheet.rows,
+                            prev_b.despatch_sheet.total_gross_weight_kg,
+                            prev_b.despatch_sheet.total_net_weight_kg,
+                        )
+                        prev_b.despatch_sheet.self_check_warnings = ErodeDespatchExtractor.run_self_checks(prev_b.despatch_sheet)
                         continue
 
                 # Standard Despatch Sheet marks the end boundary of a truck shipment

@@ -38,10 +38,10 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=settings.CORS_ORIGINS,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Accept"],
     )
 
     # Global Exception Handlers for safe, non-leaking error responses
@@ -90,10 +90,23 @@ def create_app() -> FastAPI:
         )
 
     # Include API v1 router
-    # Prevent stale browser caching of frontend static assets
+    # Prevent stale browser caching of frontend static assets & enforce strict local air-gapped security headers
     @app.middleware("http")
     async def add_no_cache_headers(request: Request, call_next):
         response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "connect-src 'self'; "
+            "script-src 'self'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; "
+            "font-src 'self'; "
+            "frame-ancestors 'none'"
+        )
         path = request.url.path
         if path.startswith("/static/") or path in ("/", "/ui"):
             response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"

@@ -13,6 +13,7 @@ from backend.app.schemas.reconciliation import (
     ReconciliationStatus,
     TruckReconciliationDossier,
 )
+from backend.app.services.extraction.common_utils import DEST_CITY_LIST, repair_lr_by_series
 from backend.app.services.grouping.erode_linker import ErodeLinkResult, ErodeLinker, extract_customer_root
 from backend.app.services.reconciliation.range_compressor import InvoiceRangeCompressor
 from backend.app.services.tms.tms_mapper import is_noise_party, normalize_and_validate_lr
@@ -46,6 +47,8 @@ class ErodeReconciler:
         s = re.sub(r"\s+", " ", str(city)).strip(" ,.-")
         if not s or s.upper() in ("UNKNOWN", "UNKNOWN_DEST", "NONE", "UNSPECIFIED"):
             return ""
+        if s.upper() == "HUBL":
+            return "Hubli"
         return " ".join(w.capitalize() for w in s.split())
 
     @staticmethod
@@ -186,6 +189,15 @@ class ErodeReconciler:
                 or delivery_place
                 or truck_despatch_dest
             )
+            if not to_city:
+                city_src = f"{consignee} {unloading_party} {lr.party_name or ''} {lr.delivery_to or ''}"
+                city_hits = re.findall(
+                    r"(" + "|".join(re.escape(c) for c in DEST_CITY_LIST) + r"|HUBL)",
+                    city_src,
+                    re.I,
+                )
+                if city_hits:
+                    to_city = cls._title_city(city_hits[-1])
             cons_city = cls._title_city(delivery_place) or to_city
             bill_to = cls._format_party_with_city(consignee, cons_city)
             unloading_point = cls._format_party_with_city(unloading_party, cons_city)
@@ -381,6 +393,22 @@ class ErodeReconciler:
             cons_net_kg = round(sum(row_net_wts), 2) if row_net_wts else None
             cons_net_mt = round(cons_net_kg / 1000.0, 4) if cons_net_kg else None
 
+            raw_consignor = (
+                (getattr(lr_sheet, "consignor_name", None) if lr_sheet else None)
+                or (getattr(despatch_sheet, "mill_name", None) if despatch_sheet else None)
+                or "Seshasayee Paper and Boards Ltd, Erode"
+            )
+            consignor_resolved = (
+                "Seshasayee Paper and Boards Ltd, Erode"
+                if "seshasayee" in raw_consignor.lower()
+                else raw_consignor
+            )
+            from_resolved = (
+                (getattr(despatch_sheet, "from_place", None) if despatch_sheet else None)
+                or (getattr(lr_sheet, "from_place", None) if lr_sheet else None)
+                or "Pallipalayam"
+            )
+
             reconciled_consignments.append(
                 ConsignmentReconciliation(
                     consignment_id=f"ERODE_{link_res.truck_number}_{lr_norm}",
@@ -391,9 +419,9 @@ class ErodeReconciler:
                     booking_date=link_res.booking_date,
                     lr_date=lr_dt,
                     invoice_date=inv_dt,
-                    from_place="Pallipalayam",
+                    from_place=from_resolved,
                     to_place=to_city,
-                    consignor="Seshasayee Paper and Boards Ltd, Erode",
+                    consignor=consignor_resolved,
                     delivery_place=delivery_place,
                     unloading_point=unloading_point,
                     consignee=consignee,
@@ -463,6 +491,21 @@ class ErodeReconciler:
                 audit_notes = [
                     f"Despatch invoice(s) {compressed_invs} for '{consignee}' not claimed by any handwritten LR; manual review required (PRD §5.1, §6)."
                 ]
+                un_raw_consignor = (
+                    (getattr(lr_sheet, "consignor_name", None) if lr_sheet else None)
+                    or (getattr(despatch_sheet, "mill_name", None) if despatch_sheet else None)
+                    or "Seshasayee Paper and Boards Ltd, Erode"
+                )
+                un_consignor = (
+                    "Seshasayee Paper and Boards Ltd, Erode"
+                    if "seshasayee" in un_raw_consignor.lower()
+                    else un_raw_consignor
+                )
+                un_from = (
+                    (getattr(despatch_sheet, "from_place", None) if despatch_sheet else None)
+                    or (getattr(lr_sheet, "from_place", None) if lr_sheet else None)
+                    or "Pallipalayam"
+                )
                 reconciled_consignments.append(
                     ConsignmentReconciliation(
                         consignment_id=f"ERODE_{link_res.truck_number}_UNASSIGNED_{root}",
@@ -473,9 +516,9 @@ class ErodeReconciler:
                         booking_date=link_res.booking_date,
                         lr_date=lr_dt,
                         invoice_date=inv_dt,
-                        from_place="Pallipalayam",
+                        from_place=un_from,
                         to_place=to_city,
-                        consignor="Seshasayee Paper and Boards Ltd, Erode",
+                        consignor=un_consignor,
                         delivery_place=dest,
                         unloading_point=bill_to,
                         consignee=consignee,
@@ -517,6 +560,18 @@ class ErodeReconciler:
         # Client Item 2: Erode consecutive hint: suggest N+2 if preceding rows are N, N+1
         # Also backward-propagate if succeeding rows are known
         truck_wt_mt = (despatch_sheet.total_gross_weight_kg / 1000.0) if (despatch_sheet and despatch_sheet.total_gross_weight_kg) else None
+
+        # Truck-wide LR series check (bridges multi-page LR sheets like P11 + P12)
+        if len(reconciled_consignments) >= 2:
+            truck_lrs_rep = repair_lr_by_series([c.lr_number_normalized for c in reconciled_consignments])
+            for r_idx, (rep_lr, rep_changed, rep_note) in enumerate(truck_lrs_rep):
+                if rep_changed and rep_lr:
+                    c_rep = reconciled_consignments[r_idx]
+                    c_rep.lr_number_raw = rep_lr
+                    c_rep.lr_number_normalized = rep_lr
+                    c_rep.status = ReconciliationStatus.REVIEW_REQUIRED_DISCREPANCY
+                    if rep_note and not any(rep_note in str(n) for n in c_rep.audit_notes):
+                        c_rep.audit_notes.append(rep_note)
 
         # Gap interpolation for consecutive LRs strictly per Rule 2:
         # Only suggest when (a) at least one LR was read, and (b) unread LRs sit in a gap of exactly the missing count.

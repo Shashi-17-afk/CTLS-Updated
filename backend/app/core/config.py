@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     HOST: str = "0.0.0.0" if os.environ.get("SERVER_PORT") else "127.0.0.1"
     PORT: int = int(os.environ.get("SERVER_PORT", os.environ.get("PORT", "8000")))
     LOG_LEVEL: str = "INFO"
+    CORS_ORIGINS: list[str] = ["http://127.0.0.1:8000", "http://localhost:8000"]
+    AIRGAPPED_MODE: bool = True
 
     # Ingestion & Validation Limits
     MAX_FILE_SIZE_BYTES: int = 25 * 1024 * 1024  # 25 MB

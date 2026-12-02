@@ -73,6 +73,12 @@ class MaterialInvoiceData(BaseModel):
         description="Freight from 'Add: Frieght' box. 0.0 indicates Party Freight"
     )
     net_claim_rs: ExtractedField[float] = Field(description="Total invoice value ('Net Claim Rs')")
+    consignor_name: Optional[str] = Field(
+        default=None, description="Dynamically detected supplier/mill consignor name"
+    )
+    from_place: Optional[str] = Field(
+        default=None, description="Dynamically detected loading origin city"
+    )
 
 
 class EwayBillData(BaseModel):
